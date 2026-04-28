@@ -1,0 +1,61 @@
+# =============================================================================
+# APK Fraud Intelligence Platform — .gitignore
+# =============================================================================
+
+# --- Secrets (NEVER commit) ---
+.env
+*.pem
+*.key
+*.crt
+*.p12
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+*.egg
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+env/
+pip-log.txt
+
+# --- Node / React ---
+node_modules/
+frontend/build/
+frontend/dist/
+.npm/
+.yarn/
+*.tsbuildinfo
+
+# --- Docker ---
+# keep docker-compose.yml but ignore override files with local secrets
+docker-compose.override.yml
+
+# --- Data & uploads (large binary blobs) ---
+data/
+sample_apks/*.apk
+*.apk
+*.aab
+
+# --- IDE ---
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# --- Logs ---
+*.log
+logs/
+
+# --- Testing ---
+.pytest_cache/
+.coverage
+htmlcov/
+.tox/

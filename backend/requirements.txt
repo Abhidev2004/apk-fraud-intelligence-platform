@@ -1,0 +1,159 @@
+# =============================================================================
+# APK Fraud Intelligence Platform — Python Backend Dependencies
+# =============================================================================
+# Pin strategy:
+#   - Use >= lower, < next-major for flexibility with security patches.
+#   - Use == only where ABI or API stability is critical (androguard).
+#   - numpy MUST stay <2.0 — see note below.
+#
+# ⚠️  KNOWN VERSION CONFLICTS (read before upgrading):
+#
+#   1. androguard==3.3.5 vs Python 3.12+
+#      3.3.5 uses the `imp` stdlib module, which was REMOVED in Python 3.12.
+#      This image is based on python:3.11-slim where `imp` is deprecated but
+#      still present. Do NOT upgrade the base image to Python 3.12+.
+#      Mitigation: pin to 3.3.5; if Python 3.12 is required in the future,
+#      migrate to androguard>=4.0.0 (has breaking API changes).
+#
+#   2. androguard==3.3.5 vs apkleaks (installed separately in Dockerfile)
+#      apkleaks declares androguard>=3.4.0 in its own setup.cfg, so a plain
+#      `pip install apkleaks` would silently upgrade androguard to 3.4+.
+#      The Dockerfile installs apkleaks with --no-deps and then force-
+#      reinstates androguard==3.3.5 to preserve the stable parser behaviour.
+#      At runtime the 3.3.5 API is sufficient for all apkleaks code paths.
+#
+#   3. numpy <2.0 — hdbscan and faiss-cpu
+#      Both hdbscan (Cython) and faiss-cpu (C++) were compiled against the
+#      NumPy 1.x C ABI. NumPy 2.0 changed the ABI, causing crashes such as
+#      "numpy.dtype size changed" and "_ARRAY_API not found" at import time.
+#      Pin: numpy>=1.24.0,<2.0.0
+#      Do not bump this until both libraries ship numpy-2-compatible wheels.
+#
+#   4. python-jose vs PyJWT
+#      python-jose<4.0 has a known ECDSA signature validation bypass
+#      (CVE-2024-33663). This project uses HS256 (symmetric HMAC) only, so
+#      the ECDSA path is never exercised. If you later add RS256/ES256,
+#      migrate to PyJWT>=2.8.0 or authlib instead.
+#
+#   5. certstream maintenance status
+#      The `certstream` PyPI package (pip install certstream) is essentially
+#      unmaintained (last release 2018) but still functional. It depends on
+#      websocket-client and should be pinned to avoid websocket-client >=2.0
+#      breaking its internal API.
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Web Framework
+# -----------------------------------------------------------------------------
+fastapi>=0.111.0,<0.116.0
+uvicorn[standard]>=0.30.0,<0.35.0
+python-multipart>=0.0.9,<0.1.0
+
+# -----------------------------------------------------------------------------
+# Task Queue
+# -----------------------------------------------------------------------------
+celery[redis]>=5.3.6,<5.5.0
+redis>=5.0.3,<6.0.0
+
+# -----------------------------------------------------------------------------
+# APK Static Analysis
+# ⚠️  androguard must stay ==3.3.5 — see conflict note #1 and #2 above.
+#     apkleaks and apkid are installed separately in the Dockerfile.
+# -----------------------------------------------------------------------------
+androguard==3.3.5
+
+# YARA pattern matching (bundles YARA source; needs build-essential + libssl-dev)
+yara-python>=4.3.1,<4.6.0
+
+# -----------------------------------------------------------------------------
+# Similarity / Hashing
+# -----------------------------------------------------------------------------
+# TLSH (Trend Micro Locality Sensitive Hash) — fuzzy hash for APK diffing
+py-tlsh<4.8.0,>=4.5.0
+
+# Perceptual image hashing for icon similarity
+imagehash>=4.3.1,<4.5.0
+Pillow>=10.3.0,<11.0.0
+
+# OCR — extracts text from APK screenshots/icons (needs tesseract-ocr system pkg)
+pytesseract>=0.3.10,<0.4.0
+
+# -----------------------------------------------------------------------------
+# Machine Learning & Clustering
+# ⚠️  numpy MUST remain <2.0 — see conflict note #3 above.
+# -----------------------------------------------------------------------------
+numpy>=1.24.0,<2.0.0
+scipy>=1.11.0,<1.14.0
+scikit-learn>=1.4.0,<1.6.0
+
+# Density-based clustering for APK family grouping
+hdbscan>=0.8.33,<0.9.0
+
+# Approximate nearest-neighbour search for large-scale similarity lookups
+faiss-cpu>=1.8.0,<1.10.0
+
+# -----------------------------------------------------------------------------
+# Graph Database
+# -----------------------------------------------------------------------------
+neo4j>=5.19.0,<5.26.0
+
+# -----------------------------------------------------------------------------
+# Relational Database
+# -----------------------------------------------------------------------------
+sqlalchemy[asyncio]>=2.0.30,<2.1.0
+asyncpg>=0.29.0,<0.31.0
+psycopg2-binary>=2.9.9,<2.10.0   # sync driver for Celery workers (non-async context)
+alembic>=1.13.1,<1.14.0
+
+# -----------------------------------------------------------------------------
+# Object Storage (MinIO / S3)
+# -----------------------------------------------------------------------------
+minio>=7.2.7,<7.3.0
+
+# -----------------------------------------------------------------------------
+# HTTP Clients
+# -----------------------------------------------------------------------------
+httpx>=0.27.0,<0.29.0
+requests>=2.31.0,<2.33.0
+
+# -----------------------------------------------------------------------------
+# AI / LLM (Anthropic Claude — used for automated report narration)
+# -----------------------------------------------------------------------------
+anthropic>=0.28.0,<0.40.0
+
+# -----------------------------------------------------------------------------
+# Configuration & Settings
+# -----------------------------------------------------------------------------
+pydantic-settings>=2.3.0,<2.6.0
+
+# -----------------------------------------------------------------------------
+# Authentication
+# ⚠️  python-jose ECDSA bypass — see conflict note #4 above.
+# -----------------------------------------------------------------------------
+python-jose[cryptography]>=3.3.0,<3.4.0
+passlib[bcrypt]>=1.7.4,<1.8.0
+
+# -----------------------------------------------------------------------------
+# Certificate Transparency (CertStream monitor)
+# ⚠️  Unmaintained upstream — see conflict note #5 above.
+# -----------------------------------------------------------------------------
+certstream>=1.10,<1.12
+websocket-client>=1.6.0,<1.9.0
+
+# -----------------------------------------------------------------------------
+# Utilities
+# -----------------------------------------------------------------------------
+# File-type detection (needs libmagic1 system package)
+python-magic>=0.4.27,<0.5.0
+
+# Structured logging
+structlog>=24.1.0,<25.0.0
+
+# Async retry helper
+tenacity>=8.3.0,<9.0.0
+
+# Prometheus metrics
+prometheus-client>=0.20.0,<0.22.0
+
+# Environment variable parsing (used alongside pydantic-settings)
+python-dotenv>=1.0.0,<2.0.0

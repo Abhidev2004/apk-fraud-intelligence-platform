@@ -1,0 +1,346 @@
+# =============================================================================
+# APK Fraud Intelligence Platform — Docker Compose
+# =============================================================================
+# Architecture overview:
+#   Neo4j       → graph store for APK relationship clustering & lineage
+#   PostgreSQL  → relational store for jobs, reports, users, verdicts
+#   Redis       → Celery broker + result backend + hot-cache
+#   MinIO       → S3-compatible object store for raw APK blobs & reports
+#   MobSF       → static/dynamic APK analysis engine
+#   Backend     → FastAPI service orchestrating the analysis pipeline
+#   Celery Worker → async task runner (analysis, enrichment, clustering)
+#   Celery Beat   → scheduler (certstream polling, nightly recluster)
+#   Frontend    → React dashboard
+#
+# IntelOwl is intentionally excluded from Docker:
+#   It requires a large number of optional worker containers and significant
+#   memory (8 GB+). Run it separately on a dedicated host or VM and point
+#   INTELOWL_URL in .env to that instance.
+# =============================================================================
+
+
+
+# ---------------------------------------------------------------------------
+# Shared logging defaults (override per service if needed)
+# ---------------------------------------------------------------------------
+x-logging: &default-logging
+  driver: "json-file"
+  options:
+    max-size: "20m"
+    max-file: "5"
+
+# ---------------------------------------------------------------------------
+# Re-usable env / build snippet for all Python backend services
+# ---------------------------------------------------------------------------
+x-backend-common: &backend-common
+  build:
+    context: ./backend
+    dockerfile: Dockerfile
+  env_file: .env
+  volumes:
+    - ./backend/app:/app/app          # live-reload during development
+    - ./data:/app/data                # shared APK upload staging area
+  networks:
+    - platform_net
+  restart: unless-stopped
+  logging: *default-logging
+
+services:
+
+  # ===========================================================================
+  # NEO4J — Graph database
+  # Role: stores APK-to-APK similarity edges, certificate chains, permission
+  #       graphs, and developer-account clusters produced by the ML pipeline.
+  # ===========================================================================
+  neo4j:
+    image: neo4j:5.15
+    container_name: apkfraud_neo4j
+    ports:
+      - "7474:7474"   # Neo4j Browser (HTTP)
+      - "7687:7687"   # Bolt protocol (driver connections)
+    environment:
+      NEO4J_AUTH: neo4j/fraudplatform123
+      # Increase heap & page-cache for large graph workloads
+      NEO4J_server_memory_heap_initial__size: "512m"
+      NEO4J_server_memory_heap_max__size: "1G"
+      NEO4J_server_memory_pagecache_size: "512m"
+      # Enable APOC & GDS plugin bundles (copy JARs into plugins/ volume)
+      NEO4J_PLUGINS: '["apoc", "graph-data-science"]'
+      NEO4J_dbms_security_procedures_unrestricted: "apoc.*,gds.*"
+      NEO4J_dbms_security_procedures_allowlist: "apoc.*,gds.*"
+    volumes:
+      - neo4j_data:/data
+      - neo4j_logs:/logs
+      - neo4j_plugins:/plugins   # mount pre-downloaded plugin JARs here
+    networks:
+      - platform_net
+    restart: unless-stopped
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://localhost:7474 || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s   # Neo4j JVM warm-up takes time
+
+  # ===========================================================================
+  # POSTGRESQL — Relational database
+  # Role: canonical store for APK metadata, analysis jobs, scan verdicts,
+  #       user accounts, API keys, and audit logs.
+  # ===========================================================================
+  postgres:
+    image: postgres:15
+    container_name: apkfraud_postgres
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_DB: apkfraud
+      POSTGRES_USER: analyst
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      # Tune for container workloads
+      POSTGRES_INITDB_ARGS: "--encoding=UTF-8 --lc-collate=C --lc-ctype=C"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - platform_net
+    restart: unless-stopped
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U analyst -d apkfraud"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  # ===========================================================================
+  # REDIS — In-memory data store
+  # Role: Celery message broker + result backend, hot-cache for verdict lookups,
+  #       rate-limiting counters, and session tokens.
+  # ===========================================================================
+  redis:
+    image: redis:7-alpine
+    container_name: apkfraud_redis
+    ports:
+      - "6379:6379"
+    command: >
+      redis-server
+      --save 60 1
+      --loglevel warning
+      --maxmemory 512mb
+      --maxmemory-policy allkeys-lru
+    volumes:
+      - redis_data:/data
+    networks:
+      - platform_net
+    restart: unless-stopped
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  # ===========================================================================
+  # MINIO — Object storage
+  # Role: S3-compatible store for raw APK binaries, extracted DEX/resources,
+  #       analysis report archives, and ML model artefacts.
+  # ===========================================================================
+  minio:
+    image: minio/minio:latest
+    container_name: apkfraud_minio
+    ports:
+      - "9000:9000"   # S3-compatible API (used by backend & Celery workers)
+      - "9001:9001"   # MinIO web console
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+      MINIO_BROWSER_REDIRECT_URL: http://localhost:9001
+    command: server /data --console-address ":9001"
+    volumes:
+      - minio_data:/data
+    networks:
+      - platform_net
+    restart: unless-stopped
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD-SHELL", "mc ready local 2>/dev/null || curl -sf http://localhost:9000/minio/health/live"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 20s
+
+  # ===========================================================================
+  # MOBSF — Mobile Security Framework
+  # Role: static & dynamic analysis engine for APKs. The backend submits APKs
+  #       via MobSF REST API and retrieves JSON/PDF reports, permission lists,
+  #       hardcoded secrets, and malware scores.
+  # ===========================================================================
+  mobsf:
+    image: opensecurity/mobile-security-framework-mobsf:latest
+    container_name: apkfraud_mobsf
+    user: "root"
+    ports:
+      - "8000:8000"   # MobSF web UI + REST API
+    volumes:
+      - mobsf_data:/home/mobsf/.MobSF
+    networks:
+      - platform_net
+    restart: unless-stopped
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8000 || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+
+  # ===========================================================================
+  # ~~~ INTELOWL — NOT running in Docker ~~~
+  #
+  # IntelOwl is a heavyweight threat-intelligence orchestrator that spins up
+  # 30+ optional sub-containers (Yara, Capa, VirusTotal connectors, etc.).
+  # Running it here would require 8 GB+ RAM and complicate the compose file.
+  #
+  # Recommended approach for production:
+  #   1. Deploy IntelOwl on a dedicated VM using its own docker-compose.
+  #   2. Set INTELOWL_URL and INTELOWL_TOKEN in .env.
+  #   3. The backend's enrichment Celery tasks will call it over HTTP.
+  #
+  # intelowl:
+  #   image: intelowlproject/intelowl:latest
+  #   ...
+  # ===========================================================================
+
+  # ===========================================================================
+  # BACKEND — FastAPI application server
+  # Role: REST API for the frontend; orchestrates APK upload → MobSF analysis
+  #       → enrichment via IntelOwl → graph ingestion into Neo4j → verdict
+  #       storage in Postgres. Pushes tasks to Redis/Celery queues.
+  # ===========================================================================
+  backend:
+    <<: *backend-common
+    container_name: apkfraud_backend
+    ports:
+      - "8001:8001"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      neo4j:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      mobsf:
+        condition: service_healthy
+    command: >
+      uvicorn app.main:app
+      --host 0.0.0.0
+      --port 8001
+      --reload
+      --reload-dir /app/app
+      --log-level info
+
+  # ===========================================================================
+  # CELERY WORKER — Async task executor
+  # Role: consumes tasks from three dedicated queues:
+  #   analysis    → heavy APK scan jobs (MobSF, feature extraction)
+  #   enrichment  → external lookups (IntelOwl, VirusTotal, WHOIS)
+  #   clustering  → ML similarity clustering & Neo4j graph updates
+  # ===========================================================================
+  celery_worker:
+    <<: *backend-common
+    container_name: apkfraud_celery_worker
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      neo4j:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      mobsf:
+        condition: service_healthy
+    command: >
+      celery -A app.workers.celery_app worker
+      --loglevel=info
+      --concurrency=4
+      -Q analysis,enrichment,clustering
+      --hostname=worker@%h
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A app.workers.celery_app inspect ping -d worker@$$HOSTNAME"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+
+  # ===========================================================================
+  # CELERY BEAT — Periodic task scheduler
+  # Role: fires scheduled jobs:
+  #   - CertStream monitor  → streams new CT log entries every 60 s
+  #   - Nightly recluster   → re-runs DBSCAN/HDBSCAN over the full APK corpus
+  #   - Report archival     → compresses old reports and moves to MinIO cold tier
+  # ===========================================================================
+  celery_beat:
+    <<: *backend-common
+    container_name: apkfraud_celery_beat
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: >
+      celery -A app.workers.celery_app beat
+      --loglevel=info
+      --scheduler celery.beat.PersistentScheduler
+      --schedule /tmp/celerybeat-schedule
+
+  # ===========================================================================
+  # FRONTEND — React dashboard
+  # Role: single-page application for analysts. Displays APK verdicts, graph
+  #       visualisations (vis.js / Sigma), cluster timelines, and alert feeds.
+  # ===========================================================================
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: apkfraud_frontend
+    ports:
+      - "3000:3000"
+    environment:
+      - REACT_APP_API_URL=http://localhost:8001
+      - REACT_APP_WS_URL=ws://localhost:8001
+    depends_on:
+      - backend
+    networks:
+      - platform_net
+    restart: unless-stopped
+    logging: *default-logging
+
+# =============================================================================
+# NETWORKS
+# =============================================================================
+networks:
+  platform_net:
+    driver: bridge
+    name: apkfraud_network
+
+# =============================================================================
+# NAMED VOLUMES — all persistent data survives container restarts/upgrades
+# =============================================================================
+volumes:
+  neo4j_data:
+    name: apkfraud_neo4j_data
+  neo4j_logs:
+    name: apkfraud_neo4j_logs
+  neo4j_plugins:
+    name: apkfraud_neo4j_plugins
+  postgres_data:
+    name: apkfraud_postgres_data
+  redis_data:
+    name: apkfraud_redis_data
+  minio_data:
+    name: apkfraud_minio_data
+  mobsf_data:
+    name: apkfraud_mobsf_data
