@@ -152,20 +152,21 @@ def analyze_apk_task(self: Task, apk_id: str, minio_path: str) -> dict[str, Any]
             self.update_state(state="PROGRESS", meta={"pct": 20, "stage": "mobsf"})
             mobsf_result = _run_mobsf(tmp_path, apk_bytes)
 
-            # ── 40% Androguard ──────────────────────────────────────────────
+            # ── 40% Deep analysis (Androguard + APKLeaks + APKiD) ──────────
             _set_progress(apk_id, 40, "androguard")
             self.update_state(state="PROGRESS", meta={"pct": 40, "stage": "androguard"})
-            andro_result = _run_androguard(tmp_path)
+            deep = _run_deep_analysis(tmp_path, apk_id)
+            andro_result  = deep["andro_result"]   # compat alias
+            apkid_result  = deep["apkid_result"]   # compat alias
 
-            # ── 55% APKLeaks ────────────────────────────────────────────────
+            # ── 55% APKLeaks (already done inside deep analysis) ─────────────
             _set_progress(apk_id, 55, "apkleaks")
             self.update_state(state="PROGRESS", meta={"pct": 55, "stage": "apkleaks"})
-            leaked_urls = _run_apkleaks(tmp_path)
+            leaked_urls = deep["leaked_urls"]       # list[{url,domain,url_type}]
 
-            # ── 65% APKiD ───────────────────────────────────────────────────
+            # ── 65% APKiD (already done inside deep analysis) ────────────────
             _set_progress(apk_id, 65, "apkid")
             self.update_state(state="PROGRESS", meta={"pct": 65, "stage": "apkid"})
-            apkid_result = _run_apkid(tmp_path)
 
             # ── 75% YARA ────────────────────────────────────────────────────
             _set_progress(apk_id, 75, "yara")
@@ -175,7 +176,10 @@ def analyze_apk_task(self: Task, apk_id: str, minio_path: str) -> dict[str, Any]
             # ── 85% icon pHash + brand check ────────────────────────────────
             _set_progress(apk_id, 85, "brand_check")
             self.update_state(state="PROGRESS", meta={"pct": 85, "stage": "brand_check"})
-            brand_result = _run_phash_brand_check(tmp_path, db)
+            brand_result = _run_phash_brand_check(
+                tmp_path, db,
+                precomputed_phash=deep.get("deep", {}).get("icon_phash"),
+            )
 
         # ── 90% Enqueue enrichment for extracted URLs ────────────────────────
         _set_progress(apk_id, 90, "enqueue_enrichment")
@@ -307,117 +311,137 @@ def analyze_apk_task(self: Task, apk_id: str, minio_path: str) -> dict[str, Any]
 # ---------------------------------------------------------------------------
 
 def _run_mobsf(tmp_path: str, apk_bytes: bytes) -> dict[str, Any]:
-    """Submit APK to MobSF, poll until done, return JSON report excerpt."""
+    """
+    Submit APK to MobSF via MobSFService, parse findings, return a rich dict.
+
+    Celery workers are synchronous; we use asyncio.run() to drive the async
+    service.  Falls back gracefully (returns {}) when MobSF is unavailable.
+    """
     if not settings.MOBSF_API_KEY:
-        return {}
-    headers = {"Authorization": settings.MOBSF_API_KEY}
-    base = settings.MOBSF_URL
-
-    try:
-        with httpx.Client(timeout=30) as client:
-            # Upload
-            up = client.post(
-                f"{base}/api/v1/upload",
-                headers=headers,
-                files={"file": (os.path.basename(tmp_path), apk_bytes,
-                                "application/vnd.android.package-archive")},
-            )
-            up.raise_for_status()
-            upload_data = up.json()
-            file_hash = upload_data.get("hash", "")
-
-            # Scan (non-blocking — MobSF queues it)
-            client.post(
-                f"{base}/api/v1/scan",
-                headers=headers,
-                data={"scan_type": "apk", "file_name": os.path.basename(tmp_path),
-                      "hash": file_hash},
-            )
-
-            # Poll for report (max 5 min)
-            for _ in range(60):
-                time.sleep(5)
-                rpt = client.post(
-                    f"{base}/api/v1/report_json",
-                    headers=headers,
-                    data={"hash": file_hash},
-                )
-                if rpt.status_code == 200:
-                    data = rpt.json()
-                    urls = [
-                        {"url": u, "domain": u.split("/")[2] if "://" in u else u,
-                         "url_type": "api"}
-                        for u in data.get("urls", {}).get("URLs", [])
-                    ]
-                    return {
-                        "permissions": data.get("permissions", {}),
-                        "activities":  data.get("activities", []),
-                        "services":    data.get("services", []),
-                        "score":       data.get("appsec", {}).get("security_score", 0),
-                        "urls":        urls,
-                    }
-            return {}
-    except Exception as exc:
-        logger.warning("MobSF call failed: %s", exc)
+        logger.info("MOBSF_API_KEY not set — skipping MobSF analysis.")
         return {}
 
+    import asyncio  # noqa: PLC0415
+    from app.services.analysis.mobsf_service import (  # noqa: PLC0415
+        MobSFService,
+        MobSFError,
+    )
 
-def _run_androguard(tmp_path: str) -> dict[str, Any]:
-    """Parse APK with Androguard and return key metadata."""
-    try:
-        from androguard.misc import AnalyzeAPK  # noqa: PLC0415
-        a, d, dx = AnalyzeAPK(tmp_path)
-        cert = a.get_certificates()
-        cert_sha1 = cert[0].sha1_fingerprint.replace(":", "").lower() if cert else None
-        return {
-            "package_name": a.get_package(),
-            "app_name":     a.get_app_name(),
-            "version_name": a.get_androidversion_name(),
-            "version_code": int(a.get_androidversion_code() or 0),
-            "sha1":         a.get_sha1(),
-            "md5":          a.get_md5(),
-            "permissions":  list(a.get_permissions()),
-            "cert_sha1":    cert_sha1,
-            "cert_subject": str(cert[0].subject) if cert else None,
-            "cert_self_signed": (
-                cert[0].subject == cert[0].issuer if cert else None
-            ),
-        }
-    except Exception as exc:
-        logger.warning("Androguard failed: %s", exc)
-        return {}
+    svc = MobSFService()
 
+    async def _analyse() -> dict[str, Any]:
+        filename = os.path.basename(tmp_path)
+        mobsf_hash = await svc.upload_apk(apk_bytes, filename)
+        report = await svc.start_scan(mobsf_hash)
+        findings = svc.extract_key_findings(report)
 
-def _run_apkleaks(tmp_path: str) -> list[dict[str, Any]]:
-    """Run APKLeaks and collect leaked URLs/secrets."""
-    try:
-        import subprocess, json as _json  # noqa: PLC0415, E401
-        result = subprocess.run(
-            ["apkleaks", "-f", tmp_path, "-o", "/dev/stdout", "--json"],
-            capture_output=True, text=True, timeout=120,
+        # Normalise URLs for the enrichment pipeline
+        raw_urls = (
+            report.get("urls", {}).get("URLs", [])
+            if isinstance(report.get("urls"), dict)
+            else report.get("urls", [])
         )
-        raw = _json.loads(result.stdout or "{}")
-        urls = []
-        for finding in raw.get("findings", []):
-            for match in finding.get("matches", []):
-                if match.startswith(("http://", "https://")):
-                    domain = match.split("/")[2] if "://" in match else ""
-                    urls.append({"url": match, "domain": domain, "url_type": "unknown"})
-        return urls
-    except Exception as exc:
-        logger.warning("APKLeaks failed: %s", exc)
-        return []
+        urls = [
+            {
+                "url": u,
+                "domain": u.split("/")[2] if "://" in u else u,
+                "url_type": "api",
+            }
+            for u in raw_urls
+            if isinstance(u, str)
+        ]
 
+        return {
+            # Legacy keys consumed by _calculate_risk
+            "permissions": report.get("permissions", {}),
+            "activities":  report.get("activities", []),
+            "services":    report.get("services", []),
+            "score":       findings.get("security_score") or 0,
+            "urls":        urls,
+            # Enriched findings from MobSFService.extract_key_findings
+            "findings":    findings,
+            # Keep raw MobSF hash for potential later scorecard lookups
+            "mobsf_hash":  mobsf_hash,
+        }
 
-def _run_apkid(tmp_path: str) -> dict[str, Any]:
-    """Run APKiD for packer/obfuscator fingerprinting."""
     try:
-        import apkid  # noqa: PLC0415
-        results = apkid.scan([tmp_path], timeout=60)
-        return results or {}
-    except Exception as exc:
-        logger.warning("APKiD failed: %s", exc)
+        return asyncio.run(_analyse())
+    except MobSFError as exc:
+        logger.warning("MobSF analysis failed (non-fatal): %s", exc)
         return {}
+    except Exception as exc:
+        logger.warning("MobSF unexpected error (non-fatal): %s", exc)
+        return {}
+
+
+def _run_deep_analysis(tmp_path: str, apk_id: str) -> dict[str, Any]:
+    """
+    Run Androguard + APKLeaks + APKiD via DeepAnalysisService and return
+    a unified dict with compat aliases for downstream consumers.
+
+    Returns
+    -------
+    dict:
+        andro_result  — flat metadata dict (backwards-compat with risk scorer)
+        apkid_result  — {compiler, packers, obfuscators, anti_analysis_tricks}
+        leaked_urls   — list[{url, domain, url_type}] for enrichment pipeline
+        deep          — full DeepAnalysisService result for Neo4j / storage
+    """
+    from app.services.analysis.deep_analysis_service import (  # noqa: PLC0415
+        get_deep_analysis_service,
+    )
+
+    svc = get_deep_analysis_service()
+
+    try:
+        full = svc.run_full_pipeline(tmp_path, apk_id)
+    except Exception as exc:
+        logger.warning("DeepAnalysisService.run_full_pipeline failed: %s", exc)
+        full = {"summary": {}, "apkleaks": {}, "apkid": {}, "androguard": {}}
+
+    summary      = full.get("summary", {})
+    apkleaks_out = full.get("apkleaks", {})
+    apkid_out    = full.get("apkid", {})
+
+    # ── Backwards-compat andro_result dict (consumed by _calculate_risk) ──
+    andro_result: dict[str, Any] = {
+        "package_name":     summary.get("package_name"),
+        "app_name":         summary.get("app_name"),
+        "version_name":     summary.get("version_name"),
+        "version_code":     summary.get("version_code"),
+        "sha1":             summary.get("sha1"),
+        "md5":              summary.get("md5"),
+        "permissions":      summary.get("permissions", []),
+        "cert_sha1":        summary.get("cert_sha1"),
+        "cert_subject":     summary.get("cert_subject"),
+        "cert_self_signed": summary.get("cert_self_signed"),
+        # Extra rich fields for Neo4j writer
+        "tlsh_hash":        full.get("tlsh_hash"),
+        "icon_phash":       full.get("icon_phash"),
+        "suspicious_patterns": summary.get("suspicious_patterns", {}),
+    }
+
+    # ── Normalise leaked URLs for enrichment pipeline ──────────────────────
+    leaked_urls: list[dict[str, Any]] = []
+    for url in apkleaks_out.get("urls", []):
+        domain = url.split("/")[2] if "://" in url else ""
+        leaked_urls.append({"url": url, "domain": domain, "url_type": "unknown"})
+
+    logger.info(
+        "[deep_analysis] %s: pkg=%s certs=%d urls=%d apkid_suspicious=%s",
+        apk_id[:8],
+        andro_result["package_name"] or "?",
+        len(full.get("androguard", {}).get("certificate_info", [])),
+        len(leaked_urls),
+        apkid_out.get("is_suspicious", False),
+    )
+
+    return {
+        "andro_result": andro_result,
+        "apkid_result": apkid_out,
+        "leaked_urls":  leaked_urls,
+        "deep":         full,
+    }
 
 
 def _run_yara(tmp_path: str) -> list[str]:
@@ -435,22 +459,31 @@ def _run_yara(tmp_path: str) -> list[str]:
         return []
 
 
-def _run_phash_brand_check(tmp_path: str, db) -> dict[str, Any]:
-    """Extract APK icon, compute pHash, compare against golden_master."""
+def _run_phash_brand_check(tmp_path: str, db, precomputed_phash: str | None = None) -> dict[str, Any]:
+    """
+    Compare app icon pHash against golden_master table.
+
+    Icon extraction is delegated to DeepAnalysisService.  If a pre-computed
+    phash string is passed (from deep analysis), we skip re-extraction.
+    """
     try:
-        from androguard.misc import AnalyzeAPK  # noqa: PLC0415
         import imagehash  # noqa: PLC0415
         from PIL import Image  # noqa: PLC0415
         from app.models.golden_master import GoldenMaster  # noqa: PLC0415
 
-        a, _, _ = AnalyzeAPK(tmp_path)
-        icon_data = a.get_file(a.get_app_icon() or "")
-        if not icon_data:
-            return {}
-        img = Image.open(io.BytesIO(icon_data))
-        phash = str(imagehash.phash(img))
+        # ── Get phash: use pre-computed if available, else extract now ────────
+        phash: str | None = precomputed_phash
+        if not phash:
+            # Fallback: extract via DeepAnalysisService
+            from app.services.analysis.deep_analysis_service import (  # noqa: PLC0415
+                get_deep_analysis_service,
+            )
+            phash = get_deep_analysis_service().extract_icon_phash(tmp_path)
 
-        # Compare against all golden_master entries
+        if not phash:
+            return {}
+
+        # ── Compare against all golden_master entries ─────────────────────────
         masters = db.execute(select(GoldenMaster)).scalars().all()
         best_match = None
         best_score = 0.0
@@ -486,6 +519,7 @@ def _calculate_risk(
         "android.permission.SEND_SMS",
         "android.permission.READ_CONTACTS",
         "android.permission.READ_SMS",
+        "android.permission.RECEIVE_SMS",
         "android.permission.RECORD_AUDIO",
         "android.permission.ACCESS_FINE_LOCATION",
         "android.permission.CAMERA",
@@ -493,11 +527,15 @@ def _calculate_risk(
         "android.permission.PROCESS_OUTGOING_CALLS",
         "android.permission.BIND_DEVICE_ADMIN",
         "android.permission.SYSTEM_ALERT_WINDOW",
+        "android.permission.BIND_ACCESSIBILITY_SERVICE",
+        "android.permission.PACKAGE_USAGE_STATS",
+        "android.permission.READ_PHONE_STATE",
+        "android.permission.RECEIVE_BOOT_COMPLETED",
     }
     score = 0.0
     factors: list[dict] = []
 
-    # YARA matches — high weight
+    # ── YARA matches — high weight ─────────────────────────────────────────
     for rule in yara_matches:
         score += 20.0
         factors.append({
@@ -507,20 +545,20 @@ def _calculate_risk(
             "evidence": {"rule": rule},
         })
 
-    # Dangerous permissions
+    # ── Dangerous permissions ──────────────────────────────────────────────
     perms = set(andro.get("permissions", []))
     dangerous = perms & DANGEROUS_PERMS
     if dangerous:
-        contrib = min(len(dangerous) * 5.0, 25.0)
+        contrib = min(len(dangerous) * 5.0, 30.0)
         score += contrib
         factors.append({
             "factor_type": "dangerous_permissions",
             "description": f"{len(dangerous)} dangerous permissions declared",
             "score_contribution": contrib,
-            "evidence": {"permissions": list(dangerous)},
+            "evidence": {"permissions": sorted(dangerous)},
         })
 
-    # Self-signed certificate
+    # ── Self-signed certificate ────────────────────────────────────────────
     if andro.get("cert_self_signed"):
         score += 10.0
         factors.append({
@@ -530,7 +568,7 @@ def _calculate_risk(
             "evidence": {"subject": andro.get("cert_subject")},
         })
 
-    # Icon brand impersonation
+    # ── Icon brand impersonation ───────────────────────────────────────────
     sim = brand.get("similarity", 0.0)
     if sim and sim >= 0.85:
         contrib = min(sim * 30.0, 30.0)
@@ -544,19 +582,59 @@ def _calculate_risk(
             "evidence": brand,
         })
 
-    # APKiD obfuscation
-    if apkid:
+    # ── APKiD: packer detected ─────────────────────────────────────────────
+    packers = apkid.get("packers", []) if isinstance(apkid, dict) else []
+    obfuscators = apkid.get("obfuscators", []) if isinstance(apkid, dict) else []
+    anti_tricks = apkid.get("anti_analysis_tricks", []) if isinstance(apkid, dict) else []
+
+    if packers:
+        score += 20.0
+        factors.append({
+            "factor_type": "packer_detected",
+            "description": f"APKiD detected packer/protector: {', '.join(packers[:3])}",
+            "score_contribution": 20.0,
+            "evidence": {"packers": packers},
+        })
+    if obfuscators:
         score += 10.0
         factors.append({
-            "factor_type": "obfuscation_detected",
-            "description": "APKiD detected packer or obfuscator",
+            "factor_type": "obfuscator_detected",
+            "description": f"APKiD detected obfuscator: {', '.join(obfuscators[:3])}",
             "score_contribution": 10.0,
-            "evidence": apkid,
+            "evidence": {"obfuscators": obfuscators},
+        })
+    if anti_tricks:
+        score += 15.0
+        factors.append({
+            "factor_type": "anti_analysis",
+            "description": f"Anti-analysis tricks detected: {', '.join(anti_tricks[:3])}",
+            "score_contribution": 15.0,
+            "evidence": {"tricks": anti_tricks},
         })
 
-    # MobSF security score (inverted: low MobSF score = high risk)
+    # ── Suspicious behavioural patterns (from DeepAnalysisService) ─────────
+    susp = andro.get("suspicious_patterns", {})
+    HIGH_RISK_PATTERNS = {
+        "overlay_attack":      ("overlay_attack",      "Overlay attack pattern detected (TYPE_APPLICATION_OVERLAY)", 20.0),
+        "keylogger":           ("keylogger_pattern",    "Keylogger pattern detected (AccessibilityEvent/Location)",  18.0),
+        "device_admin":        ("device_admin",         "Device admin receiver implementation detected",             12.0),
+        "dynamic_code_loading":("dynamic_code_loading", "Dynamic code loading (DexClassLoader/PathClassLoader)",     15.0),
+        "accessibility_service":("accessibility_abuse", "Accessibility service implementation",                     10.0),
+        "sms_operations":      ("sms_abuse",            "SMS send/receive pattern detected",                        12.0),
+    }
+    for pattern_key, (factor_type, desc, contrib) in HIGH_RISK_PATTERNS.items():
+        if susp.get(pattern_key):
+            score += contrib
+            factors.append({
+                "factor_type": factor_type,
+                "description": desc,
+                "score_contribution": contrib,
+                "evidence": {"pattern": pattern_key},
+            })
+
+    # ── MobSF security score (inverted: low MobSF score = high risk) ───────
     mobsf_score = mobsf.get("score", 100)
-    if mobsf_score < 60:
+    if isinstance(mobsf_score, (int, float)) and mobsf_score < 60:
         contrib = (60 - mobsf_score) * 0.4
         score += contrib
         factors.append({
