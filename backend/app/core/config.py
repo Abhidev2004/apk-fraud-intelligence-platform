@@ -63,7 +63,7 @@ class Settings(BaseSettings):
     MOBSF_API_KEY: str = ""
 
     # ── External enrichment APIs ─────────────────────────────────────────────
-    ANTHROPIC_API_KEY: str = ""
+    GEMINI_API_KEY: str = ""
     VIRUSTOTAL_API_KEY: str = ""
     URLSCAN_API_KEY: str = ""
     ABUSEIPDB_API_KEY: str = ""

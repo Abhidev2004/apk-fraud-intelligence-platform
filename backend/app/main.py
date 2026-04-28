@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import threading
 import time
 
 # Configure structured logging before any other app imports use logging
@@ -219,9 +220,31 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     except Exception as exc:
         logger.error("[startup] MinIO bucket setup failed: %s", exc)
 
-    yield  # ── application running ──────────────────────────────────────────
+    # ── 5. CertStream monitor (background thread) ───────────────────────
+    logger.info("[startup] Launching CertStream monitor thread …")
+    _certstream_thread: threading.Thread | None = None
+    try:
+        from app.services.intel.certstream_monitor import get_certstream_monitor  # noqa: PLC0415
+        _cs_monitor = get_certstream_monitor()
+        _certstream_thread = _cs_monitor.start_monitoring()
+        logger.info("[startup] CertStream monitor thread running.")
+    except Exception as exc:
+        logger.warning(
+            "[startup] CertStream monitor failed to start (non-fatal): %s", exc
+        )
 
-    # ── Shutdown ─────────────────────────────────────────────────────────────
+    yield  # ── application running ─────────────────────────────────────
+
+    # ── Shutdown ────────────────────────────────────────────────────────
+    if _certstream_thread is not None:
+        logger.info("[shutdown] Stopping CertStream monitor …")
+        try:
+            from app.services.intel.certstream_monitor import get_certstream_monitor  # noqa: PLC0415
+            get_certstream_monitor().stop()
+        except Exception:
+            pass
+        _certstream_thread.join(timeout=3)
+        logger.info("[shutdown] CertStream monitor stopped.")
     logger.info("[shutdown] Closing PostgreSQL pool …")
     await close_db()
     logger.info("[shutdown] Closing Neo4j driver …")

@@ -214,20 +214,36 @@ def analyze_apk_task(self: Task, apk_id: str, minio_path: str) -> dict[str, Any]
         self.update_state(state="PROGRESS", meta={"pct": 95, "stage": "neo4j"})
         _write_neo4j_nodes(apk_id, andro_result, mobsf_result)
 
-        # ── 98% Risk score ───────────────────────────────────────────────────
+        # ── 98% Risk score (RiskScoringEngine) ──────────────────────────────
         _set_progress(apk_id, 98, "risk_scoring")
         self.update_state(state="PROGRESS", meta={"pct": 98, "stage": "risk_scoring"})
-        risk_score, risk_level, risk_factors = _calculate_risk(
-            andro_result, mobsf_result, yara_matches, apkid_result, brand_result
-        )
 
-        # Persist risk factors
+        from app.services.scoring.risk_engine import get_risk_engine  # noqa: PLC0415
+        _engine = get_risk_engine()
+        _score_result = _engine.calculate_score({
+            "andro":     andro_result,
+            "mobsf":     mobsf_result,
+            "yara_hits": yara_matches,          # list[{rule_name, severity, …}]
+            "apkid":     apkid_result,
+            "brand":     brand_result,
+            # infra / cert_flags populated async by enrich_domain_task;
+            # scoring will re-run if those tasks update the APK row.
+            "infra":     {},
+            "cert_flags": {},
+            "app_name":  (andro_result or {}).get("app_name") or "Unknown App",
+        })
+        risk_score  = _score_result["total_score"]
+        risk_level  = _score_result["risk_level"]
+        risk_factors = _score_result["factors"]
+        risk_summary = _score_result["summary"]
+
+        # Persist risk factors — map engine field names to DB model columns
         rf_rows = [
             RiskFactor(
                 apk_id=uuid.UUID(apk_id),
-                factor_type=rf["factor_type"],
+                factor_type=rf["type"],
                 description=rf.get("description"),
-                score_contribution=rf["score_contribution"],
+                score_contribution=rf["points"],
                 evidence=rf.get("evidence"),
             )
             for rf in risk_factors
@@ -250,7 +266,21 @@ def analyze_apk_task(self: Task, apk_id: str, minio_path: str) -> dict[str, Any]
                 "app_name":     andro_result.get("app_name"),
                 "version_name": andro_result.get("version_name"),
                 "version_code": andro_result.get("version_code"),
+                # ── Clustering fields ─────────────────────────────────────────
+                "tlsh_hash":    andro_result.get("tlsh_hash"),
+                "icon_phash":   andro_result.get("icon_phash"),
             })
+        # Persist Androguard code features for clustering service
+        # (class_names, permissions, api_calls from DeepAnalysisService)
+        _deep_full = deep.get("deep", {})
+        _andro_detail = _deep_full.get("androguard", {})
+        _code_features: dict = {
+            "class_names": _andro_detail.get("code_features", {}).get("class_names", []),
+            "permissions":  _andro_detail.get("package_metadata", {}).get("permissions", []),
+            "api_calls":    _andro_detail.get("code_features", {}).get("api_call_frequency", {}),
+        }
+        if any(_code_features.values()):
+            update_vals["analysis_results"] = _code_features
         db.execute(
             update(APKSample)
             .where(APKSample.id == uuid.UUID(apk_id))
@@ -263,10 +293,7 @@ def analyze_apk_task(self: Task, apk_id: str, minio_path: str) -> dict[str, Any]
                 alert_type="high_risk_apk",
                 severity="HIGH" if risk_level == "HIGH" else "CRITICAL",
                 title=f"{'HIGH' if risk_level == 'HIGH' else 'CRITICAL'} risk APK detected",
-                description=(
-                    f"APK {apk_id[:8]}… scored {risk_score:.1f}/100 ({risk_level}). "
-                    f"Top factor: {risk_factors[0]['factor_type'] if risk_factors else 'unknown'}."
-                ),
+                description=risk_summary,
                 related_apk_id=uuid.UUID(apk_id),
             )
             db.add(alert)
@@ -859,173 +886,262 @@ def cluster_campaign_task(self: Task) -> dict[str, Any]:
     """
     HDBSCAN campaign clustering over all completed APKs.
 
-    Steps:
-    1. Load sha256 + minio_path for all complete APKs from DB
-    2. Compute TLSH hashes (or load from cache)
-    3. Build pairwise distance matrix
-    4. Run HDBSCAN
-    5. Write campaign assignments to DB (Campaign + APKSample.campaign_id)
-    6. Sync assignments to Neo4j (MEMBER_OF edges)
-    7. Create Alert for any newly discovered campaign
+    Delegates the ML work to CampaignClusteringService which:
+      1. Loads APKs from PostgreSQL (tlsh_hash + analysis_results columns)
+      2. Computes combined TLSH + code-feature distance matrix
+         (0.6 × TLSH + 0.4 × code-features)
+      3. Runs HDBSCAN (min_cluster_size=2, min_samples=1, metric='precomputed')
+      4. Persists new/updated Campaign records and MEMBER_OF edges in Neo4j
+      5. Generates alerts for new campaigns and cluster growth events
+      6. Returns summary dict
+
+    The Celery worker is synchronous; async Neo4j calls are bridged via
+    asyncio.run().
     """
+    import asyncio  # noqa: PLC0415
     import numpy as np  # noqa: PLC0415
-    import hdbscan as hdbscan_lib  # noqa: PLC0415
 
     from app.models.apk_sample import APKSample  # noqa: PLC0415
     from app.models.campaign import Campaign  # noqa: PLC0415
     from app.models.alert import Alert  # noqa: PLC0415
+    from app.services.ml.clustering_service import CampaignClusteringService  # noqa: PLC0415
 
     db = _sync_db_session()
 
     try:
-        # ── 1. Load complete APKs ────────────────────────────────────────────
-        apks = db.execute(
+        # ── 1. Load all complete APKs ────────────────────────────────────────
+        all_apks: list[APKSample] = db.execute(
             select(APKSample)
             .where(APKSample.analysis_status == "complete")
             .order_by(APKSample.created_at.asc())
         ).scalars().all()
 
-        if len(apks) < 5:
-            logger.info("cluster_campaign_task: fewer than 5 complete APKs — skipping.")
-            return {"status": "skipped", "reason": "insufficient_samples"}
+        if len(all_apks) < 2:
+            logger.info(
+                "cluster_campaign_task: only %d complete APK(s) — skipping.",
+                len(all_apks),
+            )
+            return {
+                "status": "skipped",
+                "reason": "insufficient_samples",
+                "total_apks": len(all_apks),
+            }
 
-        # ── 2. Compute TLSH hashes via MinIO download ────────────────────────
-        mc = _minio()
-        sha256_list = []
-        tlsh_hashes = []
+        # ── 2. Build record dicts from DB columns (no MinIO re-download) ─────
+        apk_records: list[dict[str, Any]] = []
+        for s in all_apks:
+            ar = s.analysis_results or {}
+            apk_records.append({
+                "sha256":       s.sha256,
+                "tlsh_hash":    s.tlsh_hash,          # populated by analyze_apk_task
+                "minio_path":   s.minio_path,
+                "campaign_id":  str(s.campaign_id) if s.campaign_id else None,
+                "app_name":     s.app_name,
+                "package_name": s.package_name,
+                "risk_score":   s.risk_score or 0.0,
+                # Code features (from analysis_results JSONB, stored at analysis time)
+                "class_names":  ar.get("class_names", []),
+                "permissions":  ar.get("permissions", []),
+                "api_calls":    ar.get("api_calls", {}),
+            })
 
-        for apk in apks:
-            if not apk.minio_path:
-                continue
-            try:
-                import tlsh as tlsh_lib  # noqa: PLC0415
-                bucket, key = apk.minio_path.split("/", 1)
-                resp = mc.get_object(bucket, key)
-                data = resp.read()
-                resp.close()
-                h = tlsh_lib.hash(data)
-                if h and h != "TNULL":
-                    sha256_list.append(apk.sha256)
-                    tlsh_hashes.append(h)
-            except Exception as exc:
-                logger.debug("TLSH skipped for %s: %s", apk.sha256, exc)
+        # ── 3. Compute distance matrices ─────────────────────────────────────
+        svc = CampaignClusteringService()
+        tlsh_dist = svc.compute_tlsh_matrix(apk_records)
+        code_dist = svc.compute_code_feature_similarity(apk_records)
 
-        if len(tlsh_hashes) < 5:
-            return {"status": "skipped", "reason": "insufficient_tlsh"}
+        # Combined: 60% TLSH + 40% code-feature similarity
+        combined = (0.6 * tlsh_dist + 0.4 * code_dist).astype(np.float32)
+        np.fill_diagonal(combined, 0.0)
 
-        # ── 3. Pairwise distance matrix ──────────────────────────────────────
-        n = len(tlsh_hashes)
-        dist = np.zeros((n, n), dtype=np.float32)
-        try:
-            import tlsh as tlsh_lib  # noqa: PLC0415
-            for i in range(n):
-                for j in range(i + 1, n):
-                    d = tlsh_lib.diff(tlsh_hashes[i], tlsh_hashes[j])
-                    dist[i, j] = dist[j, i] = float(d)
-        except Exception as exc:
-            logger.warning("Distance matrix failed: %s", exc)
-            return {"status": "failed", "reason": str(exc)}
+        # ── 4. Run HDBSCAN ───────────────────────────────────────────────────
+        labels = svc.run_hdbscan(combined)
+        n_clusters = int(labels.max()) + 1
 
-        # Normalise to [0, 1]
-        max_d = dist.max() or 1.0
-        dist_norm = dist / max_d
-
-        # ── 4. HDBSCAN ───────────────────────────────────────────────────────
-        clusterer = hdbscan_lib.HDBSCAN(
-            min_cluster_size=5,
-            metric="precomputed",
-            cluster_selection_method="eom",
+        logger.info(
+            "cluster_campaign_task: %d APKs → %d clusters, %d noise.",
+            len(all_apks), n_clusters, int((labels == -1).sum()),
         )
-        labels = clusterer.fit_predict(dist_norm)
 
-        # ── 5. Write campaign assignments ────────────────────────────────────
-        unique_labels = set(labels.tolist()) - {-1}   # -1 = noise
-        new_campaigns: list[str] = []
+        # ── 5. Persist cluster assignments ───────────────────────────────────
+        new_count     = 0
+        updated_count = 0
+        alerts_count  = 0
+        cluster_summary: list[dict] = []
 
-        for cluster_id in unique_labels:
-            idxs = [i for i, l in enumerate(labels.tolist()) if l == cluster_id]
-            cluster_sha256s = [sha256_list[i] for i in idxs]
+        for cluster_id in range(n_clusters):
+            member_indices = [i for i, lb in enumerate(labels) if lb == cluster_id]
+            if not member_indices:
+                continue
 
-            # Centroid = APK with lowest mean distance to others
-            sub = dist_norm[np.ix_(idxs, idxs)]
-            centroid_local_idx = int(sub.mean(axis=1).argmin())
-            centroid_sha256 = cluster_sha256s[centroid_local_idx]
-            centroid_tlsh = tlsh_hashes[sha256_list.index(centroid_sha256)]
+            member_records = [apk_records[i] for i in member_indices]
+            member_sha256s = [r["sha256"] for r in member_records]
+            member_samples = [all_apks[i] for i in member_indices]
 
-            # Find or create Campaign
-            label_str = f"cluster_{cluster_id:04d}"
-            campaign = db.execute(
-                select(Campaign).where(Campaign.label == label_str)
-            ).scalar_one_or_none()
+            # Centroid = APK with minimum average distance to all cluster peers
+            sub_dist = combined[np.ix_(member_indices, member_indices)]
+            avg_dists = sub_dist.mean(axis=1)
+            centroid_local = int(avg_dists.argmin())
+            centroid_sha256 = member_records[centroid_local]["sha256"]
+            centroid_sample = member_samples[centroid_local]
+            centroid_tlsh = centroid_sample.tlsh_hash
 
-            if campaign is None:
+            # Calculate average TLSH similarity for explain_cluster_with_evidence
+            avg_tlsh_dist = float(sub_dist.mean())
+            avg_tlsh_sim = max(0.0, 1.0 - avg_tlsh_dist)
+
+            # Check for existing campaign (any member already assigned)
+            existing_campaign: Campaign | None = None
+            for s in member_samples:
+                if s.campaign_id:
+                    existing_campaign = db.get(Campaign, s.campaign_id)
+                    if existing_campaign:
+                        break
+
+            if existing_campaign:
+                prev_count = existing_campaign.apk_count
+                existing_campaign.apk_count = len(member_sha256s)
+                existing_campaign.last_seen = _utcnow()
+                if centroid_tlsh:
+                    existing_campaign.tlsh_centroid = centroid_tlsh
+                db.flush()
+                updated_count += 1
+
+                # Alert for each new APK that joined the cluster
+                if len(member_sha256s) > prev_count:
+                    newly_joined = [
+                        r for r in member_records
+                        if r.get("campaign_id") != str(existing_campaign.id)
+                    ]
+                    for rec in newly_joined:
+                        new_member_sample = next(
+                            (s for s in member_samples if s.sha256 == rec["sha256"]), None
+                        )
+                        explanation = svc.explain_cluster_with_evidence(
+                            member_sha256s,
+                            tlsh_similarity=avg_tlsh_sim,
+                        )
+                        db.add(Alert(
+                            alert_type="campaign_growth",
+                            severity="HIGH",
+                            title=f"Campaign {existing_campaign.label} grew",
+                            description=(
+                                f"New APK {rec['sha256'][:12]}… joined campaign "
+                                f"{existing_campaign.label}. "
+                                f"Total members: {len(member_sha256s)}. "
+                                f"{explanation}"
+                            ),
+                            related_apk_id=new_member_sample.id if new_member_sample else None,
+                            related_campaign_id=existing_campaign.id,
+                        ))
+                        alerts_count += 1
+
+                campaign = existing_campaign
+
+            else:
+                # New campaign — label derived from centroid sha256 prefix
+                short = centroid_sha256[:8].upper()
+                label = f"CAMP-{short}-{cluster_id:04d}"
                 campaign = Campaign(
-                    label=label_str,
-                    apk_count=len(cluster_sha256s),
-                    status="active",
-                    tlsh_centroid=centroid_tlsh,
+                    label=label,
+                    apk_count=len(member_sha256s),
                     first_seen=_utcnow(),
                     last_seen=_utcnow(),
+                    status="active",
+                    tlsh_centroid=centroid_tlsh,
                 )
                 db.add(campaign)
                 db.flush()
-                new_campaigns.append(label_str)
-            else:
-                campaign.apk_count = len(cluster_sha256s)
-                campaign.last_seen = _utcnow()
-                campaign.tlsh_centroid = centroid_tlsh
+                new_count += 1
 
-            # Assign APKs
-            db.execute(
-                update(APKSample)
-                .where(APKSample.sha256.in_(cluster_sha256s))
-                .values(campaign_id=campaign.id)
-            )
+                explanation = svc.explain_cluster_with_evidence(
+                    member_sha256s,
+                    tlsh_similarity=avg_tlsh_sim,
+                )
+                db.add(Alert(
+                    alert_type="new_campaign_detected",
+                    severity="CRITICAL" if len(member_sha256s) >= 3 else "HIGH",
+                    title=f"New fraud campaign detected: {campaign.label}",
+                    description=(
+                        f"HDBSCAN identified a new campaign with "
+                        f"{len(member_sha256s)} related APKs. "
+                        f"Centroid: {centroid_sha256[:16]}…  "
+                        f"{explanation}"
+                    ),
+                    related_campaign_id=campaign.id,
+                ))
+                alerts_count += 1
+
+            # Assign campaign FK to all cluster members
+            for s in member_samples:
+                s.campaign_id = campaign.id
+            db.flush()
+
+            cluster_summary.append({
+                "cluster_id":      cluster_id,
+                "label":           campaign.label,
+                "member_count":    len(member_sha256s),
+                "centroid_sha256": centroid_sha256,
+                "is_new":          existing_campaign is None,
+                "avg_similarity":  round(avg_tlsh_sim, 3),
+            })
 
         db.commit()
+        logger.info(
+            "cluster_campaign_task: %d new campaigns, %d updated, %d alerts created.",
+            new_count, updated_count, alerts_count,
+        )
 
-        # ── 6. Sync to Neo4j ─────────────────────────────────────────────────
-        import asyncio  # noqa: PLC0415
+        # ── 6. Sync MEMBER_OF edges to Neo4j ──────────────────────────────────
         from app.core.neo4j_driver import init_neo4j, get_session as _ns, close_neo4j  # noqa: PLC0415
         from app.services import graph_service  # noqa: PLC0415
 
-        async def _sync_graph():
+        async def _sync_neo4j():
             await init_neo4j()
             async with _ns() as session:
-                for cluster_id in unique_labels:
-                    idxs = [i for i, l in enumerate(labels.tolist()) if l == cluster_id]
-                    label_str = f"cluster_{cluster_id:04d}"
-                    for i in idxs:
-                        await graph_service.assign_campaign(
-                            session,
-                            apk_sha256=sha256_list[i],
-                            campaign_label=label_str,
-                            confidence=float(clusterer.probabilities_[i]),
-                        )
+                for entry in cluster_summary:
+                    campaign_obj = db.execute(
+                        select(Campaign).where(Campaign.label == entry["label"])
+                    ).scalar_one_or_none()
+                    if campaign_obj:
+                        await graph_service.create_or_update_campaign_node(session, {
+                            "label":      campaign_obj.label,
+                            "apk_count":  campaign_obj.apk_count,
+                            "first_seen": (
+                                campaign_obj.first_seen.isoformat()
+                                if campaign_obj.first_seen else None
+                            ),
+                            "last_seen":  (
+                                campaign_obj.last_seen.isoformat()
+                                if campaign_obj.last_seen else None
+                            ),
+                            "status":     campaign_obj.status,
+                        })
+                        # Write MEMBER_OF edges for all cluster members
+                        for s in all_apks:
+                            if s.campaign_id and s.campaign_id == campaign_obj.id:
+                                await graph_service.assign_campaign(
+                                    session,
+                                    apk_sha256=s.sha256,
+                                    campaign_label=campaign_obj.label,
+                                    confidence=1.0,
+                                )
             await close_neo4j()
 
         try:
-            asyncio.run(_sync_graph())
+            asyncio.run(_sync_neo4j())
         except Exception as exc:
             logger.warning("Neo4j campaign sync failed (non-fatal): %s", exc)
 
-        # ── 7. Alert for new campaigns ────────────────────────────────────────
-        for label_str in new_campaigns:
-            alert = Alert(
-                alert_type="new_campaign_detected",
-                severity="HIGH",
-                title=f"New APK campaign detected: {label_str}",
-                description=f"HDBSCAN identified a new campaign '{label_str}'.",
-            )
-            db.add(alert)
-        if new_campaigns:
-            db.commit()
-
         return {
-            "status": "complete",
-            "total_apks": len(sha256_list),
-            "clusters_found": len(unique_labels),
-            "new_campaigns": new_campaigns,
+            "status":            "complete",
+            "total_apks":        len(all_apks),
+            "clusters_found":    n_clusters,
+            "noise_apks":        int((labels == -1).sum()),
+            "new_campaigns":     new_count,
+            "updated_campaigns": updated_count,
+            "alerts_created":    alerts_count,
+            "cluster_summary":   cluster_summary,
         }
 
     except Exception as exc:
@@ -1034,6 +1150,8 @@ def cluster_campaign_task(self: Task) -> dict[str, Any]:
 
     finally:
         db.close()
+
+
 
 
 # ===========================================================================

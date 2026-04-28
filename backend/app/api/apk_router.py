@@ -20,7 +20,7 @@ from typing import Annotated
 
 import httpx
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from minio import Minio
 from minio.error import S3Error
 from sqlalchemy import func, select
@@ -389,13 +389,22 @@ async def apk_report(
 async def apk_explain(
     sha256: str,
     db: Annotated[AsyncSession, Depends(get_db)],
+    audience: str = Query(
+        default="investigator",
+        pattern="^(investigator|technical|user)$",
+        description="Target audience: 'investigator' | 'technical' | 'user'",
+    ),
 ) -> ApiResponse[APKExplainResponse]:
     """
-    Returns a cached plain-English summary if available, or triggers
-    an Anthropic Claude API call to generate one on demand.
+    Returns an audience-specific LLM explanation for an analysed APK.
 
-    The LLM receives: risk_score, risk_level, package_name, risk_factors.
-    The response is stored to avoid redundant API calls.
+    Results are cached in Redis for 24 hours per (sha256, audience) pair.
+
+    audience options
+    ----------------
+    - "investigator" (default) — law enforcement / analyst language
+    - "technical"              — security engineer detail
+    - "user"                   — plain-English end-user warning
     """
     result = await db.execute(
         select(APKSample)
@@ -411,40 +420,73 @@ async def apk_explain(
             detail="Analysis not yet complete — explanation unavailable.",
         )
 
-    # ── Return cached summary if present ──────────────────────────────────
-    # We store the LLM summary directly on the Campaign node for campaign-
-    # level APKs, or in a future `apk_explanations` table.  For now we check
-    # the campaign summary as a short-circuit.
-    cached_summary: str | None = None
-    cached = False
+    if not settings.GEMINI_API_KEY:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="GEMINI_API_KEY not configured.",
+        )
 
-    if not cached_summary:
-        if not settings.ANTHROPIC_API_KEY:
+    # ── Fast-path: check Redis cache before calling Gemini ──────────────────
+    import redis as _redis_lib  # noqa: PLC0415
+    cache_key   = f"explain:{sha256}:{audience}"
+    cached_text: str | None = None
+    cache_hit   = False
+    try:
+        _r = _redis_lib.from_url(settings.REDIS_URL, decode_responses=True)
+        cached_text = _r.get(cache_key)
+        if cached_text:
+            cache_hit = True
+    except Exception as _re:
+        logger.debug("Redis cache check skipped: %s", _re)
+
+    if not cache_hit:
+        # ── Build full analysis context for LLMExplainerService ───────────
+        ar      = apk.analysis_results or {}
+        factors = [
+            {
+                "type":        rf.factor_type,
+                "description": rf.description,
+                "points":      rf.score_contribution,
+                "evidence":    rf.evidence or {},
+            }
+            for rf in apk.risk_factors
+        ]
+
+        apk_data_dict = {
+            "sha256":       apk.sha256,
+            "app_name":     apk.app_name or "Unknown",
+            "package_name": apk.package_name or "unknown",
+            "risk_score":   float(apk.risk_score or 0),
+            "risk_level":   apk.risk_level or "UNKNOWN",
+            "version_name": apk.version_name,
+            "file_name":    apk.file_name,
+        }
+
+        analysis_dict = {
+            "permissions":         ar.get("permissions", []),
+            "suspicious_patterns": ar.get("suspicious_patterns", {}),
+            "yara_hits":           ar.get("yara_hits", []),
+            "brand": {
+                "similarity":       float(ar.get("brand_similarity", 0.0)),
+                "best_match_brand": ar.get("brand_match", ""),
+            },
+            "c2_domains":  ar.get("c2_domains", []),
+            "c2_ips":      ar.get("c2_ips", []),
+            "smali_snippet": ar.get("smali_snippet"),
+            "factors":     factors,
+        }
+
+        try:
+            from app.services.analysis.llm_explainer import get_llm_explainer  # noqa: PLC0415
+            svc = get_llm_explainer()
+            cached_text = await svc.generate_apk_explanation(
+                apk_data_dict, analysis_dict, audience=audience
+            )
+        except RuntimeError as exc:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="ANTHROPIC_API_KEY not configured.",
+                detail=str(exc),
             )
-        try:
-            import anthropic  # noqa: PLC0415
-            client = anthropic.AsyncAnthropic(api_key=settings.ANTHROPIC_API_KEY)
-            factor_lines = "\n".join(
-                f"- {rf.factor_type} (+{rf.score_contribution:.1f}): {rf.description or ''}"
-                for rf in apk.risk_factors
-            )
-            prompt = (
-                f"You are a mobile malware analyst. Summarise the risk of this APK in 3-4 sentences "
-                f"for a non-technical security manager.\n\n"
-                f"Package: {apk.package_name or 'unknown'}\n"
-                f"Risk score: {apk.risk_score:.1f} / 100 ({apk.risk_level})\n"
-                f"Risk factors:\n{factor_lines or 'None identified.'}\n\n"
-                f"Write in plain English. Be concise and actionable."
-            )
-            message = await client.messages.create(
-                model="claude-3-5-haiku-20241022",
-                max_tokens=300,
-                messages=[{"role": "user", "content": prompt}],
-            )
-            cached_summary = message.content[0].text
         except Exception as exc:
             logger.error("LLM call failed for %s: %s", sha256, exc)
             raise HTTPException(
@@ -455,8 +497,63 @@ async def apk_explain(
     return ApiResponse.ok(
         APKExplainResponse(
             sha256=sha256,
-            summary=cached_summary,
-            cached=cached,
+            summary=cached_text or "",
+            cached=cache_hit,
             generated_at=_utcnow(),
         )
+    )
+
+
+# ---------------------------------------------------------------------------
+# GET /api/apk/{sha256}/export
+# ---------------------------------------------------------------------------
+
+@router.get(
+    "/{sha256}/export",
+    summary="Export IOCs for a single APK",
+    response_class=Response,
+)
+async def export_apk_iocs(
+    sha256: str,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    fmt: str = Query(default="csv", pattern="^(csv|json|txt)$"),
+) -> Response:
+    """
+    Export indicators of compromise for a single APK.
+
+    Formats:
+    - **csv**  — TLP:AMBER header, one IOC per row
+    - **json** — Structured, grouped by IOC type
+    - **txt**  — Plain newline list (firewall/DNS blocklist)
+    """
+    from app.services.export import ioc_exporter  # noqa: PLC0415
+
+    result = await db.execute(
+        select(APKSample)
+        .where(APKSample.sha256 == sha256)
+        .options(
+            selectinload(APKSample.certificates),
+            selectinload(APKSample.extracted_urls),
+        )
+    )
+    apk = result.scalar_one_or_none()
+    if not apk:
+        raise HTTPException(status_code=404, detail="APK not found.")
+
+    _MIME = {
+        "csv":  ("text/csv",         f"{sha256[:12]}-iocs.csv"),
+        "json": ("application/json", f"{sha256[:12]}-iocs.json"),
+        "txt":  ("text/plain",       f"{sha256[:12]}-iocs.txt"),
+    }
+
+    try:
+        data = await ioc_exporter.export_apk_iocs(sha256=sha256, fmt=fmt, apk_obj=apk)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    mime, filename = _MIME[fmt]
+    return Response(
+        content=data,
+        media_type=mime,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )

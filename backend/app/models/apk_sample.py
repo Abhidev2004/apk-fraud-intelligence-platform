@@ -16,8 +16,9 @@ from sqlalchemy import (
     Index,
     Integer,
     String,
+    Text,
 )
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, TimestampMixin, UUIDPKMixin
@@ -66,6 +67,26 @@ class APKSample(UUIDPKMixin, TimestampMixin, Base):
     )
     sha1: Mapped[str | None] = mapped_column(String(40), nullable=True)
     md5: Mapped[str | None] = mapped_column(String(32), nullable=True)
+
+    # ── Fuzzy / Perceptual hashes (populated by DeepAnalysisService) ─────────
+    tlsh_hash: Mapped[str | None] = mapped_column(
+        String(128),
+        nullable=True,
+        index=True,
+        comment="TLSH locality-sensitive hash for campaign clustering",
+    )
+    icon_phash: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
+        comment="Perceptual hash of the app icon for brand impersonation detection",
+    )
+
+    # ── Analysis results blob (Androguard code features for ML) ───────────────
+    analysis_results: Mapped[dict | None] = mapped_column(
+        JSONB,
+        nullable=True,
+        comment="Androguard code features: class_names, permissions, api_calls",
+    )
 
     # ── Identity ─────────────────────────────────────────────────────────────
     file_name: Mapped[str | None] = mapped_column(String(255), nullable=True)

@@ -14,6 +14,7 @@ import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.responses import Response
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -30,6 +31,7 @@ from app.api.schemas import (
 from app.core.database import get_db
 from app.models.apk_sample import APKSample
 from app.models.campaign import Campaign
+from app.services.export import ioc_exporter
 
 logger = logging.getLogger(__name__)
 
@@ -167,4 +169,123 @@ async def trigger_recluster() -> ApiResponse[ReclusterResponse]:
             job_id=job_id,
             message="Recluster job enqueued. Check /api/apk/{sha256}/status for individual APK updates.",
         )
+    )
+
+
+# ---------------------------------------------------------------------------
+# GET /api/campaigns/{campaign_id}/export
+# ---------------------------------------------------------------------------
+
+_FMT_MIME = {
+    "csv":   ("text/csv",               "iocs.csv"),
+    "json":  ("application/json",       "iocs.json"),
+    "txt":   ("text/plain",             "iocs.txt"),
+    "stix2": ("application/json",       "stix2-bundle.json"),
+    "html":  ("text/html",              "report.html"),
+}
+
+@router.get(
+    "/{campaign_id}/export",
+    summary="Export all IOCs for a campaign in multiple formats",
+    response_class=Response,
+)
+async def export_campaign_iocs(
+    campaign_id: uuid.UUID,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    fmt: str = Query(default="csv", pattern="^(csv|json|txt|stix2|html)$"),
+) -> Response:
+    """
+    Export campaign IOCs.
+
+    Formats:
+    - **csv**   — Flat table, TLP:AMBER header, one IOC per row
+    - **json**  — Structured, SIEM-ingestible (grouped by IOC type)
+    - **txt**   — Plain newline list (firewall/DNS blocklist)
+    - **stix2** — STIX 2.1 bundle (indicators + campaign object)
+    - **html**  — Formatted HTML report for CERT-In sharing
+    """
+    # Load campaign with relationships
+    result = await db.execute(
+        select(Campaign)
+        .where(Campaign.id == campaign_id)
+        .options(
+            selectinload(Campaign.apk_samples)
+            .selectinload(APKSample.certificates),
+            selectinload(Campaign.apk_samples)
+            .selectinload(APKSample.extracted_urls),
+        )
+    )
+    campaign = result.scalar_one_or_none()
+    if not campaign:
+        raise HTTPException(status_code=404, detail="Campaign not found.")
+
+    try:
+        data = await ioc_exporter.export_campaign_iocs(
+            campaign_id=campaign_id,
+            fmt=fmt,
+            campaign_obj=campaign,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    mime, filename_suffix = _FMT_MIME[fmt]
+    label = (campaign.label or str(campaign_id)).replace(" ", "_")
+    filename = f"{label}-{filename_suffix}"
+
+    return Response(
+        content=data,
+        media_type=mime,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+# ---------------------------------------------------------------------------
+# GET /api/campaigns/{campaign_id}/report
+# ---------------------------------------------------------------------------
+
+@router.get(
+    "/{campaign_id}/report",
+    summary="Full HTML threat intelligence report (CERT-In ready)",
+    response_class=Response,
+)
+async def get_campaign_report(
+    campaign_id: uuid.UUID,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> Response:
+    """
+    Generate a formatted HTML report suitable for sharing with
+    CERT-In or banking institution security teams.
+
+    Includes:
+    - Campaign overview & statistics
+    - LLM-generated threat narrative
+    - Complete IOC tables (hashes, domains, IPs, certs)
+    - Recommended blocking actions
+    - TLP:AMBER classification header
+    """
+    result = await db.execute(
+        select(Campaign)
+        .where(Campaign.id == campaign_id)
+        .options(
+            selectinload(Campaign.apk_samples)
+            .selectinload(APKSample.certificates),
+            selectinload(Campaign.apk_samples)
+            .selectinload(APKSample.extracted_urls),
+        )
+    )
+    campaign = result.scalar_one_or_none()
+    if not campaign:
+        raise HTTPException(status_code=404, detail="Campaign not found.")
+
+    html_bytes = await ioc_exporter.export_campaign_iocs(
+        campaign_id=campaign_id,
+        fmt="html",
+        campaign_obj=campaign,
+    )
+
+    label = (campaign.label or str(campaign_id)).replace(" ", "_")
+    return Response(
+        content=html_bytes,
+        media_type="text/html",
+        headers={"Content-Disposition": f'inline; filename="{label}-report.html"'},
     )
