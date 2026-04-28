@@ -3,10 +3,12 @@ golden_master_router.py — Golden-master (legitimate app registry) endpoints.
 
 Endpoints
 ---------
-GET  /api/golden-master          — paginated list, filter by brand
-POST /api/golden-master          — add a new legitimate app record
-GET  /api/golden-master/{id}     — single record by UUID
-DELETE /api/golden-master/{id}   — remove a record
+GET    /api/golden-master          — paginated list, filter by brand
+POST   /api/golden-master          — add a new legitimate app record
+POST   /api/golden-master/add      — alias for POST / (explicit path)
+POST   /api/golden-master/seed     — bulk-seed with known Indian banking apps
+GET    /api/golden-master/{id}     — single record by UUID
+DELETE /api/golden-master/{id}     — remove a record
 """
 from __future__ import annotations
 
@@ -63,6 +65,26 @@ def _to_item(g: GoldenMaster) -> GoldenMasterItem:
     )
 
 
+async def _upsert_entry(db: AsyncSession, data: dict) -> tuple[GoldenMaster, bool]:
+    """Insert or skip-if-exists. Returns (entry, created: bool)."""
+    existing = await db.scalar(
+        select(GoldenMaster).where(GoldenMaster.package_name == data["package_name"])
+    )
+    if existing:
+        return existing, False
+    entry = GoldenMaster(
+        brand_name=data["brand_name"],
+        package_name=data["package_name"],
+        icon_phash=data.get("icon_phash"),
+        sha256_official=data.get("sha256_official"),
+        play_store_url=data.get("play_store_url"),
+        added_at=datetime.now(timezone.utc),
+    )
+    db.add(entry)
+    await db.flush()
+    return entry, True
+
+
 # ---------------------------------------------------------------------------
 # GET /api/golden-master
 # ---------------------------------------------------------------------------
@@ -104,8 +126,33 @@ async def list_golden_master(
 
 
 # ---------------------------------------------------------------------------
-# POST /api/golden-master
+# POST /api/golden-master  +  POST /api/golden-master/add (alias)
 # ---------------------------------------------------------------------------
+
+async def _create_entry(
+    body: GoldenMasterCreate,
+    db: AsyncSession,
+) -> ApiResponse[GoldenMasterItem]:
+    existing = await db.scalar(
+        select(GoldenMaster).where(GoldenMaster.package_name == body.package_name)
+    )
+    if existing:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Package '{body.package_name}' is already registered.",
+        )
+    entry = GoldenMaster(
+        brand_name=body.brand_name,
+        package_name=body.package_name,
+        icon_phash=body.icon_phash,
+        sha256_official=body.sha256_official,
+        play_store_url=body.play_store_url,
+        added_at=datetime.now(timezone.utc),
+    )
+    db.add(entry)
+    await db.flush()
+    return ApiResponse.ok(_to_item(entry))
+
 
 @router.post(
     "",
@@ -117,28 +164,70 @@ async def create_golden_master(
     body: GoldenMasterCreate,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> ApiResponse[GoldenMasterItem]:
-    # Guard against duplicate package_name
-    existing = await db.scalar(
-        select(GoldenMaster).where(GoldenMaster.package_name == body.package_name)
-    )
-    if existing:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"Package '{body.package_name}' is already registered.",
-        )
+    return await _create_entry(body, db)
 
-    entry = GoldenMaster(
-        brand_name=body.brand_name,
-        package_name=body.package_name,
-        icon_phash=body.icon_phash,
-        sha256_official=body.sha256_official,
-        play_store_url=body.play_store_url,
-        added_at=datetime.now(timezone.utc),
-    )
-    db.add(entry)
+
+@router.post(
+    "/add",
+    response_model=ApiResponse[GoldenMasterItem],
+    status_code=status.HTTP_201_CREATED,
+    summary="Register a new legitimate app fingerprint (explicit /add path)",
+)
+async def add_golden_master(
+    body: GoldenMasterCreate,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> ApiResponse[GoldenMasterItem]:
+    return await _create_entry(body, db)
+
+
+# ---------------------------------------------------------------------------
+# POST /api/golden-master/seed
+# ---------------------------------------------------------------------------
+
+@router.post(
+    "/seed",
+    response_model=ApiResponse[dict],
+    summary="Seed golden master with known Indian banking & UPI apps",
+    description=(
+        "Idempotent bulk-insert of 22 verified Indian financial apps "
+        "(SBI YONO, HDFC, ICICI iMobile, PhonePe, GPay, Paytm, BHIM …). "
+        "Skips any package_name that already exists."
+    ),
+)
+async def seed_golden_master(
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> ApiResponse[dict]:
+    from app.services.analysis.brand_detection_service import GOLDEN_MASTER_SEED  # noqa: PLC0415
+
+    created_count  = 0
+    skipped_count  = 0
+    created_brands: list[str] = []
+
+    for seed in GOLDEN_MASTER_SEED:
+        _, created = await _upsert_entry(db, seed)
+        if created:
+            created_count += 1
+            created_brands.append(seed["brand_name"])
+        else:
+            skipped_count += 1
+
     await db.flush()
 
-    return ApiResponse.ok(_to_item(entry))
+    # Refresh the brand-detection in-memory cache
+    try:
+        from app.services.analysis.brand_detection_service import get_brand_service  # noqa: PLC0415
+        await get_brand_service().refresh_cache(db)
+    except Exception as exc:
+        logger.warning("Brand cache refresh after seed failed: %s", exc)
+
+    logger.info(
+        "Golden master seeded: %d created, %d skipped.", created_count, skipped_count
+    )
+    return ApiResponse.ok({
+        "created":       created_count,
+        "skipped":       skipped_count,
+        "created_brands": created_brands,
+    })
 
 
 # ---------------------------------------------------------------------------
@@ -178,3 +267,9 @@ async def delete_golden_master(
         raise HTTPException(status_code=404, detail="Entry not found.")
     await db.delete(entry)
     return ApiResponse.ok({"deleted": str(entry_id)})
+
+
+
+
+
+
