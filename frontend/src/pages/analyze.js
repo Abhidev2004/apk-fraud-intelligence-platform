@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
+import { useRouter } from 'next/router';
 import { ScanSearch, UploadCloud, Link as LinkIcon, X, CheckCircle, Network } from 'lucide-react';
 import Link from 'next/link';
 import Layout from '@/components/layout/Layout';
@@ -46,7 +47,7 @@ const MOCK_RESULT = {
 function RelatedCard({ apk }) {
   const level = apk.risk_level || 'UNKNOWN';
   return (
-    <Link href={`/analyze/${apk.sha256}`}>
+    <Link href={`/analyze?sha256=${apk.sha256}`}>
       <div className="flex items-center gap-3 p-3 rounded-xl hover:bg-[var(--surface-2)] transition-colors cursor-pointer glass-card">
         <div className="w-8 h-8 rounded-lg flex items-center justify-center text-xs font-bold font-mono"
           style={{ background: 'var(--primary-dim)', color: 'var(--primary)' }}>
@@ -176,10 +177,18 @@ function ResultsPanel({ sha256, useMock }) {
 
 // ── Main AnalyzePage ──────────────────────────────────────────────────────
 export default function AnalyzePage({ theme, switchTheme, themes }) {
+  const router = useRouter();
   const [sha256, setSha256]   = useState(null);
   const [useMock, setUseMock] = useState(false);
   const [tab, setTab]         = useState('upload'); // 'upload' | 'url'
   const [urlInput, setUrlInput] = useState('');
+
+  useEffect(() => {
+    if (router.isReady && router.query.sha256) {
+      setSha256(router.query.sha256);
+      setUseMock(false);
+    }
+  }, [router.isReady, router.query.sha256]);
 
   const handleUpload = (sha) => { setSha256(sha); setUseMock(false); };
   const handleDemo   = () => { setSha256(MOCK_RESULT.sha256); setUseMock(true); };

@@ -18,10 +18,12 @@ function GraphLoader({ graphData, filters, onNodeClick, highlightedNodes }) {
   const registerEvents = useRegisterEvents();
   const sigma          = useSigma();
 
+  const [hoveredNode, setHoveredNode] = useState(null);
+
   useEffect(() => {
     if (!graphData?.nodes?.length) return;
 
-    const g = new Graph({ multi: false, type: 'undirected' });
+    const g = new Graph({ multi: false, type: 'directed' });
     const existingG = sigma.getGraph();
 
     graphData.nodes.forEach(n => {
@@ -76,12 +78,14 @@ function GraphLoader({ graphData, filters, onNodeClick, highlightedNodes }) {
 
     // ForceAtlas2 layout
     forceAtlas2.assign(g, {
-      iterations: 150,
+      iterations: 200, // increased slightly for better convergence
       settings: {
         ...forceAtlas2.inferSettings(g),
         gravity: 0.5,
-        scalingRatio: 4,
+        scalingRatio: 12, // increased to spread out nodes
         strongGravityMode: false,
+        adjustSizes: true, // prevents node overlap!
+        linLogMode: true, // improves cluster readability
       },
     });
 
@@ -90,6 +94,8 @@ function GraphLoader({ graphData, filters, onNodeClick, highlightedNodes }) {
 
   useEffect(() => {
     registerEvents({
+      enterNode: ({ node }) => setHoveredNode(node),
+      leaveNode: () => setHoveredNode(null),
       clickNode: ({ node }) => {
         try {
           const g    = sigma.getGraph();
@@ -119,6 +125,40 @@ function GraphLoader({ graphData, filters, onNodeClick, highlightedNodes }) {
       },
     });
   }, [registerEvents, sigma, onNodeClick]);
+
+  // Hover highlighting logic
+  useEffect(() => {
+    sigma.setSetting("nodeReducer", (node, data) => {
+      const g = sigma.getGraph();
+      const res = { ...data };
+      if (
+        hoveredNode &&
+        hoveredNode !== node &&
+        g.hasNode(hoveredNode) &&
+        g.hasNode(node) &&
+        !g.areNeighbors(hoveredNode, node)
+      ) {
+        res.label = "";
+        res.color = "#47556933"; // strongly dimmed
+        res.borderColor = "transparent";
+      }
+      return res;
+    });
+
+    sigma.setSetting("edgeReducer", (edge, data) => {
+      const g = sigma.getGraph();
+      const res = { ...data };
+      if (hoveredNode && g.hasNode(hoveredNode) && g.hasEdge(edge)) {
+        if (!g.hasExtremity(edge, hoveredNode)) {
+          res.hidden = true; // hide unrelated edges completely
+        } else {
+          res.size = (res.size || 1) * 1.5; // thicken connected edges
+          res.color = "var(--primary)"; // highlight edge color
+        }
+      }
+      return res;
+    });
+  }, [hoveredNode, sigma]);
 
   return null;
 }
@@ -453,6 +493,7 @@ export default function FraudGraph({ graphData: propData, loading }) {
           labelWeight:        '600',
           labelColor:         { color: '#e2e8f0' },
           defaultEdgeColor:   'var(--border)',
+          defaultEdgeType:    'arrow',
           defaultNodeColor:   '#6366f1',
           hideEdgesOnMove:    true,
           enableEdgeEvents:   false,

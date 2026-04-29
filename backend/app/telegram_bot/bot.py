@@ -23,7 +23,7 @@ API_ID = int(os.environ.get("TELEGRAM_API_ID", "0"))
 API_HASH = os.environ.get("TELEGRAM_API_HASH", "")
 PLATFORM_URL = os.environ.get("PLATFORM_INTERNAL_URL", "http://backend:8001").rstrip("/")
 POLL_INTERVAL = 10
-POLL_TIMEOUT = 300
+POLL_TIMEOUT = 900  # 15 minutes
 
 session_path = os.path.join(os.path.dirname(__file__), "session", "userbot")
 

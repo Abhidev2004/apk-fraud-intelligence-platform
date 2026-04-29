@@ -1,94 +1,11 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
-import {
-  PieChart, Pie, Cell, Tooltip, ResponsiveContainer, Legend,
-  BarChart, Bar, XAxis, YAxis, CartesianGrid,
-} from 'recharts';
-import {
-  ShieldAlert, TrendingUp, Layers, Bell,
-  AlertTriangle, ChevronRight, Clock, ExternalLink,
-  RefreshCw, Database,
-} from 'lucide-react';
+import { ShieldAlert, Bell, ChevronRight, Clock, ExternalLink, RefreshCw, Layers } from 'lucide-react';
 import Link from 'next/link';
-import clsx from 'clsx';
+import { useRouter } from 'next/router';
 
 import Layout from '@/components/layout/Layout';
-import { StatCard, Card, RiskBadge, SeverityBadge, Spinner, AlertBanner } from '@/components/ui';
-import { listAPKs, listAlerts, listCampaigns } from '@/utils/api';
-import { DONUT_COLORS, BAR_COLOR, RISK_COLORS } from '@/utils/colors';
-
-// â”€â”€ Fake data fallback when API is unavailable â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-const MOCK_STATS = {
-  total_apks: 1247,
-  high_risk:  89,
-  campaigns:  14,
-  alerts_today: 23,
-};
-
-const MOCK_RISK_DIST = [
-  { name: 'CRITICAL', value: 34 },
-  { name: 'HIGH',     value: 55 },
-  { name: 'MEDIUM',   value: 218 },
-  { name: 'LOW',      value: 940 },
-];
-
-const MOCK_ACTIVITY = [
-  { day: 'Mon', apks: 42, alerts: 5 },
-  { day: 'Tue', apks: 67, alerts: 12 },
-  { day: 'Wed', apks: 31, alerts: 3 },
-  { day: 'Thu', apks: 89, alerts: 18 },
-  { day: 'Fri', apks: 55, alerts: 9 },
-  { day: 'Sat', apks: 24, alerts: 4 },
-  { day: 'Sun', apks: 38, alerts: 7 },
-];
-
-/**
- * Build a last-7-days activity array from real APK/alert item lists.
- * Groups by day-of-week, counts items per day.
- */
-function buildWeeklyActivity(apks = [], alerts = []) {
-  const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-  const today = new Date();
-  const buckets = [];
-  for (let d = 6; d >= 0; d--) {
-    const date = new Date(today);
-    date.setDate(today.getDate() - d);
-    buckets.push({
-      day: DAY_NAMES[date.getDay()],
-      dateStr: date.toDateString(),
-      apks: 0,
-      alerts: 0,
-    });
-  }
-  for (const apk of apks) {
-    const ds = new Date(apk.created_at || apk.first_seen || '').toDateString();
-    const bucket = buckets.find(b => b.dateStr === ds);
-    if (bucket) bucket.apks++;
-  }
-  for (const alert of alerts) {
-    const ds = new Date(alert.created_at || '').toDateString();
-    const bucket = buckets.find(b => b.dateStr === ds);
-    if (bucket) bucket.alerts++;
-  }
-  return buckets.map(({ day, apks, alerts }) => ({ day, apks, alerts }));
-}
-
-const MOCK_ALERTS = [
-  { id: '1', title: 'CRITICAL: SBI fake impersonator detected', severity: 'CRITICAL', created_at: new Date(Date.now() - 120000).toISOString(), alert_type: 'high_risk_apk' },
-  { id: '2', title: 'Certstream: sbi-kyc-update.xyz registered', severity: 'HIGH',     created_at: new Date(Date.now() - 340000).toISOString(), alert_type: 'certstream_suspicious_domain' },
-  { id: '3', title: 'Campaign #CLUSTER-04 grew to 7 APKs',      severity: 'HIGH',     created_at: new Date(Date.now() - 600000).toISOString(), alert_type: 'campaign_growth' },
-  { id: '4', title: 'YARA: Drinik_Banking_Trojan matched',       severity: 'CRITICAL', created_at: new Date(Date.now() - 900000).toISOString(), alert_type: 'yara_critical' },
-  { id: '5', title: 'Brand impersonation: HDFC (92% icon sim)',  severity: 'HIGH',     created_at: new Date(Date.now() - 1500000).toISOString(), alert_type: 'brand_impersonation' },
-];
-
-// â”€â”€ Helpers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-
-function timeAgo(iso) {
-  const secs = Math.floor((Date.now() - new Date(iso)) / 1000);
-  if (secs < 60)  return `${secs}s ago`;
-  if (secs < 3600) return `${Math.floor(secs / 60)}m ago`;
-  if (secs < 86400) return `${Math.floor(secs / 3600)}h ago`;
-  return `${Math.floor(secs / 86400)}d ago`;
-}
+import { Card, RiskBadge, SeverityBadge, Spinner, AlertBanner } from '@/components/ui';
+import { listAPKs, listAlerts } from '@/utils/api';
 
 const ALERT_TYPE_LABELS = {
   high_risk_apk:             'High Risk APK',
@@ -98,43 +15,20 @@ const ALERT_TYPE_LABELS = {
   brand_impersonation:       'Brand',
 };
 
-// â”€â”€ Custom Tooltip for charts â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-
-function CustomTooltip({ active, payload, label }) {
-  if (!active || !payload?.length) return null;
-  return (
-    <div className="glass rounded-xl p-3 text-xs min-w-[120px]">
-      <p className="font-semibold mb-1" style={{ color: 'var(--text)' }}>{label}</p>
-      {payload.map((p, i) => (
-        <p key={i} style={{ color: p.color || 'var(--muted)' }}>
-          {p.name}: <span className="font-mono font-bold">{p.value}</span>
-        </p>
-      ))}
-    </div>
-  );
+function timeAgo(iso) {
+  const secs = Math.floor((Date.now() - new Date(iso)) / 1000);
+  if (secs < 60)  return `${secs}s ago`;
+  if (secs < 3600) return `${Math.floor(secs / 60)}m ago`;
+  if (secs < 86400) return `${Math.floor(secs / 3600)}h ago`;
+  return `${Math.floor(secs / 86400)}d ago`;
 }
-
-function DonutTooltip({ active, payload }) {
-  if (!active || !payload?.length) return null;
-  const { name, value } = payload[0];
-  const c = RISK_COLORS[name] || {};
-  return (
-    <div className="glass rounded-xl p-3 text-xs">
-      <p style={{ color: c.text || 'var(--text)' }} className="font-semibold">{name}</p>
-      <p style={{ color: 'var(--muted)' }}>Count: <span className="font-mono font-bold" style={{ color: 'var(--text)' }}>{value}</span></p>
-    </div>
-  );
-}
-
-// â”€â”€ Dashboard â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 export default function Dashboard({ theme, switchTheme, themes }) {
-  const [stats, setStats]     = useState(null);
-  const [riskDist, setRiskDist] = useState(null);
-  const [activity, setActivity] = useState(null);
-  const [alerts, setAlerts]   = useState(null);
+  const router = useRouter();
+  const [apks, setApks] = useState([]);
+  const [alerts, setAlerts] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError]     = useState(null);
+  const [error, setError] = useState(null);
   const [refreshing, setRefreshing] = useState(false);
   const [lastUpdated, setLastUpdated] = useState(null);
   const intervalRef = useRef(null);
@@ -142,47 +36,45 @@ export default function Dashboard({ theme, switchTheme, themes }) {
   const load = useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true);
     else setLoading(true);
+    setError(null);
 
     try {
-      const [apksRes, alertsRes, campaignsRes] = await Promise.allSettled([
-        listAPKs({ page: 1, page_size: 500 }),
-        listAlerts({ page: 1, page_size: 200 }),
-        listCampaigns({ page: 1, page_size: 50 }),
+      const [apksRes, alertsRes] = await Promise.allSettled([
+        listAPKs({ page: 1, page_size: 100 }),
+        listAlerts({ page: 1, page_size: 100 }),
       ]);
 
-      const apks   = apksRes.status   === 'fulfilled' ? (apksRes.value.data?.data?.items   || []) : [];
-      const alertItems = alertsRes.status === 'fulfilled' ? (alertsRes.value.data?.data?.items || []) : [];
-
       if (apksRes.status === 'fulfilled') {
-        const today = new Date().toDateString();
-        const alertsToday = alertItems.filter(
-          a => new Date(a.created_at).toDateString() === today
-        ).length;
-
-        setStats({
-          total_apks:   apksRes.value.data?.data?.pagination?.total || apks.length,
-          high_risk:    apks.filter(a => a.risk_level === 'HIGH' || a.risk_level === 'CRITICAL').length,
-          campaigns:    campaignsRes.status === 'fulfilled'
-            ? (campaignsRes.value.data?.data?.pagination?.total || 0)
-            : MOCK_STATS.campaigns,
-          alerts_today: alertsToday,
-        });
-
-        // Risk distribution from real data
-        const dist = { CRITICAL: 0, HIGH: 0, MEDIUM: 0, LOW: 0 };
-        apks.forEach(a => { if (dist[a.risk_level] !== undefined) dist[a.risk_level]++; });
-        setRiskDist(Object.entries(dist).map(([name, value]) => ({ name, value })));
-
-        // Build real weekly activity chart from timestamps
-        const weeklyActivity = buildWeeklyActivity(apks, alertItems);
-        // Only use real data if there's at least some activity; otherwise show mock
-        const hasRealActivity = weeklyActivity.some(d => d.apks > 0 || d.alerts > 0);
-        setActivity(hasRealActivity ? weeklyActivity : MOCK_ACTIVITY);
+        setApks(apksRes.value.data?.data?.items || []);
       } else {
-        setStats(MOCK_STATS);
-        setRiskDist(MOCK_RISK_DIST);
-        setActivity(MOCK_ACTIVITY);   // ← was missing: chart received null and crashed
-     <Layout alertCount={alertCount} theme={theme} switchTheme={switchTheme} themes={themes}>
+        throw new Error("Failed to load APKs");
+      }
+
+      if (alertsRes.status === 'fulfilled') {
+        setAlerts(alertsRes.value.data?.data?.items || []);
+      }
+
+      setLastUpdated(new Date());
+    } catch (err) {
+      console.error(err);
+      setError("Unable to connect to intelligence backend.");
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    load();
+    intervalRef.current = setInterval(() => load(true), 30000);
+    return () => clearInterval(intervalRef.current);
+  }, [load]);
+
+  const alertCount = alerts?.length || 0;
+  const lastUpdatedText = lastUpdated ? lastUpdated.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+
+  return (
+    <Layout alertCount={alertCount} theme={theme} switchTheme={switchTheme} themes={themes}>
       {/* Header row */}
       <div className="flex items-center justify-between mb-6 fade-up">
         <div>
@@ -216,128 +108,92 @@ export default function Dashboard({ theme, switchTheme, themes }) {
         </div>
       )}
 
-      {/* â”€â”€ MAIN DASHBOARD LAYOUT â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */}
+      {/* ── MAIN DASHBOARD LAYOUT ── */}
       <div className="flex flex-col lg:flex-row gap-6">
         
-        {/* â”€â”€ LEFT COLUMN: ANALYTICS â”€â”€ */}
-        <div className="flex-1 flex flex-col gap-6">
-          
-          {/* Bento Stat Cards */}
-          <div className="grid grid-cols-2 gap-4 fade-up">
-            <StatCard
-              label="Total APKs Analyzed"
-              value={stats?.total_apks?.toLocaleString()}
-              icon={Layers}
-              colorVar="var(--primary)"
-              trend="All time"
-              loading={loading}
-            />
-            <StatCard
-              label="High Risk APKs"
-              value={stats?.high_risk?.toLocaleString()}
-              icon={ShieldAlert}
-              colorVar="var(--danger)"
-              trend="CRITICAL + HIGH"
-              loading={loading}
-            />
-            <StatCard
-              label="Active Campaigns"
-              value={stats?.campaigns?.toLocaleString()}
-              icon={TrendingUp}
-              colorVar="var(--secondary)"
-              trend="Clustered fraud ops"
-              loading={loading}
-            />
-            <StatCard
-              label="Alerts Today"
-              value={stats?.alerts_today?.toLocaleString()}
-              icon={Bell}
-              colorVar="var(--warning)"
-              trend="Last 24 hours"
-              loading={loading}
-            />
-          </div>
-
-          {/* Charts Row */}
-          <div className="grid grid-cols-1 xl:grid-cols-3 gap-4 fade-up" style={{ animationDelay: '0.1s' }}>
+        {/* ── LEFT COLUMN: UPLOADED APKS ── */}
+        <div className="flex-1 flex flex-col gap-6 fade-up">
+          <Card className="flex-1 flex flex-col overflow-hidden p-0 border-[var(--border-strong)]">
+            <div className="flex items-center justify-between p-4 border-b" style={{ borderColor: 'var(--border)' }}>
+              <div className="flex items-center gap-2">
+                <Layers size={16} style={{ color: 'var(--primary)' }} />
+                <h3 className="text-sm font-bold uppercase tracking-wide" style={{ color: 'var(--text)' }}>Uploaded APKs</h3>
+                {!loading && (
+                  <span className="text-xs px-1.5 py-0.5 rounded-full font-mono ml-1" style={{ background: 'var(--primary-dim)', color: 'var(--primary)' }}>
+                    {apks.length}
+                  </span>
+                )}
+              </div>
+            </div>
             
-            {/* Campaign Activity Bar Chart (Span 2) */}
-            <Card className="xl:col-span-2 flex flex-col h-[300px]">
-              <div className="flex items-center justify-between mb-4">
-                <h3 className="text-sm font-semibold flex items-center gap-2" style={{ color: 'var(--text)' }}>
-                  <TrendingUp size={16} style={{ color: 'var(--primary)' }} />
-                  Campaign Activity
-                </h3>
-                <span className="text-xs px-2 py-0.5 rounded-full" style={{ background: 'var(--surface-2)', color: 'var(--muted)' }}>
-                  Last 7 days
-                </span>
-              </div>
-              {loading ? (
-                <div className="flex-1 flex items-center justify-center">
-                  <Spinner size={32} />
-                </div>
-              ) : (
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={activity || []} barGap={4} barSize={16}>
-                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--border)" />
-                    <XAxis dataKey="day" axisLine={false} tickLine={false} tick={{ fill: 'var(--muted)', fontSize: 11 }} />
-                    <YAxis axisLine={false} tickLine={false} tick={{ fill: 'var(--muted)', fontSize: 11 }} />
-                    <Tooltip content={<CustomTooltip />} cursor={{ fill: 'var(--surface-2)', opacity: 0.4 }} />
-                    <Bar dataKey="apks" name="APKs" fill="var(--fallback-p, oklch(var(--p)/1))" radius={[4, 4, 0, 0]} opacity={0.9} />
-                    <Bar dataKey="alerts" name="Alerts" fill="var(--fallback-er, oklch(var(--er)/1))" radius={[4, 4, 0, 0]} opacity={0.8} />
-                  </BarChart>
-                </ResponsiveContainer>
-              )}
-            </Card>
-
-            {/* Risk Distribution Donut (Span 1) */}
-            <Card className="xl:col-span-1 flex flex-col h-[300px]">
-              <div className="flex items-center justify-between mb-2">
-                <h3 className="text-sm font-semibold flex items-center gap-2" style={{ color: 'var(--text)' }}>
-                  <ShieldAlert size={16} style={{ color: 'var(--warning)' }} />
-                  Risk Distribution
-                </h3>
-              </div>
-              {loading ? (
-                <div className="flex-1 flex items-center justify-center">
-                  <Spinner size={32} />
-                </div>
-              ) : (
-                <ResponsiveContainer width="100%" height="100%">
-                  <PieChart>
-                    <Pie
-                      data={riskDist || []}
-                      cx="50%"
-                      cy="50%"
-                      innerRadius={60}
-                      outerRadius={85}
-                      paddingAngle={4}
-                      dataKey="value"
-                      strokeWidth={0}
-                    >
-                      {(riskDist || []).map((entry, i) => (
-                        <Cell key={entry.name} fill={DONUT_COLORS[i % DONUT_COLORS.length]} />
-                      ))}
-                    </Pie>
-                    <Tooltip content={<DonutTooltip />} />
-                    <Legend
-                      verticalAlign="bottom"
-                      height={36}
-                      iconType="circle"
-                      iconSize={8}
-                      formatter={(v) => <span style={{ color: 'var(--muted)', fontSize: 11 }}>{v}</span>}
-                    />
-                  </PieChart>
-                </ResponsiveContainer>
-              )}
-            </Card>
-          </div>
+            <div className="flex-1 overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b" style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-2)' }}>
+                    <th className="px-4 py-3 text-[10px] uppercase font-semibold" style={{ color: 'var(--muted)' }}>Application</th>
+                    <th className="px-4 py-3 text-[10px] uppercase font-semibold" style={{ color: 'var(--muted)' }}>Risk Level</th>
+                    <th className="px-4 py-3 text-[10px] uppercase font-semibold" style={{ color: 'var(--muted)' }}>Upload Time</th>
+                    <th className="px-4 py-3 text-[10px] uppercase font-semibold text-right" style={{ color: 'var(--muted)' }}>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {loading ? (
+                    [...Array(8)].map((_, i) => (
+                      <tr key={i} className="border-b border-[var(--border)]">
+                        <td className="px-4 py-3"><div className="skeleton h-8 w-48 rounded" /></td>
+                        <td className="px-4 py-3"><div className="skeleton h-6 w-16 rounded-full" /></td>
+                        <td className="px-4 py-3"><div className="skeleton h-4 w-24 rounded" /></td>
+                        <td className="px-4 py-3 text-right"><div className="skeleton h-6 w-8 rounded inline-block" /></td>
+                      </tr>
+                    ))
+                  ) : apks.length === 0 ? (
+                    <tr>
+                      <td colSpan={4} className="px-4 py-8 text-center text-sm" style={{ color: 'var(--muted)' }}>
+                        No APKs uploaded yet.
+                      </td>
+                    </tr>
+                  ) : (
+                    apks.map((apk) => (
+                      <tr 
+                        key={apk.sha256} 
+                        className="border-b last:border-0 hover:bg-[var(--surface-2)] transition-colors group cursor-pointer" 
+                        onClick={() => router.push(`/analyze?sha256=${apk.sha256}`)} 
+                        style={{ borderColor: 'var(--border)' }}
+                      >
+                        <td className="px-4 py-3">
+                          <div className="flex flex-col">
+                            <span className="text-sm font-semibold" style={{ color: 'var(--text)' }}>{apk.app_name || apk.sha256?.slice(0, 16)}</span>
+                            <span className="text-xs font-mono" style={{ color: 'var(--muted)' }}>{apk.package_name || 'unknown.package'}</span>
+                          </div>
+                        </td>
+                        <td className="px-4 py-3">
+                          <RiskBadge level={apk.risk_level || 'UNKNOWN'} />
+                        </td>
+                        <td className="px-4 py-3">
+                          <div className="flex items-center gap-1.5 text-xs font-mono" style={{ color: 'var(--muted)' }}>
+                            <Clock size={12} />
+                            {new Date(apk.created_at).toLocaleString()}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3 text-right">
+                          <Link href={`/analyze?sha256=${apk.sha256}`} onClick={(e) => e.stopPropagation()}>
+                            <button className="text-xs p-1.5 rounded-md hover:bg-[var(--border)] transition-colors" style={{ color: 'var(--text)' }}>
+                              <ChevronRight size={16} />
+                            </button>
+                          </Link>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </Card>
         </div>
 
-        {/* â”€â”€ RIGHT COLUMN: LIVE THREAT FEED â”€â”€ */}
+        {/* ── RIGHT COLUMN: LIVE THREAT FEED ── */}
         <div className="w-full lg:w-96 flex-shrink-0 flex flex-col fade-up" style={{ animationDelay: '0.15s' }}>
           <Card className="flex-1 flex flex-col overflow-hidden p-0 border-[var(--border-strong)]" style={{ maxHeight: 'calc(100vh - 120px)' }}>
-            {/* Header */}
             <div className="flex items-center justify-between p-4 border-b" style={{ borderColor: 'var(--border)' }}>
               <div className="flex items-center gap-2">
                 <div className="w-2 h-2 rounded-full pulse-dot" style={{ background: 'var(--danger)' }} />
@@ -355,7 +211,6 @@ export default function Dashboard({ theme, switchTheme, themes }) {
               </Link>
             </div>
 
-            {/* Scrolling Feed */}
             <div className="flex-1 overflow-y-auto p-2 space-y-1">
               {loading ? (
                 <div className="p-2 space-y-3">
@@ -393,4 +248,3 @@ export default function Dashboard({ theme, switchTheme, themes }) {
     </Layout>
   );
 }
-
