@@ -1,228 +1,46 @@
 @import "tailwindcss";
 @plugin "daisyui" {
-  themes: night, dark, dracula, cyberpunk, synthwave, luxury, business, light, corporate;
+  themes: light, dark, cupcake, bumblebee, emerald, corporate, synthwave, retro, cyberpunk, valentine, halloween, garden, forest, aqua, lofi, pastel, fantasy, wireframe, black, luxury, dracula, cmyk, autumn, business, acid, lemonade, night, coffee, winter, dim, nord, sunset, caramellatte, abyss, silk;
 }
 
 /*
  * ═══════════════════════════════════════════════════════════════════
- *  SURAKSHA — Industry-Grade Design System
- *  Inspired by: Linear, Vercel, Stripe, CrowdStrike Falcon
- *  Color model: perceptually-calibrated, DaisyUI-aligned
+ *  APK FRAUD DETECTION — Dynamic Theme Mapping
+ *  Maps old hardcoded variables to DaisyUI semantic tokens 
+ *  so all 35 themes work seamlessly.
  * ═══════════════════════════════════════════════════════════════════
  */
 
-/* ── DARK (Default — Linear/Vercel aesthetic) ───────────────────── */
-:root,
-[data-theme="dark"],
-[data-theme="night"] {
-  --bg:            #0f1117;
-  --surface:       #1a1d27;
-  --surface-2:     #22263a;
-  --border:        rgba(255,255,255,0.07);
-  --border-strong: rgba(255,255,255,0.13);
+:root {
+  --bg:            var(--fallback-b1,oklch(var(--b1)/1));
+  --surface:       var(--fallback-b2,oklch(var(--b2)/1));
+  --surface-2:     var(--fallback-b3,oklch(var(--b3)/1));
+  --border:        var(--fallback-bc,oklch(var(--bc)/0.12));
+  --border-strong: var(--fallback-bc,oklch(var(--bc)/0.25));
 
-  --primary:       #818cf8;   /* indigo-400 — Linear's exact primary */
-  --primary-dim:   rgba(129,140,248,0.12);
-  --primary-glow:  rgba(129,140,248,0.28);
+  --primary:       var(--fallback-p,oklch(var(--p)/1));
+  --primary-dim:   var(--fallback-p,oklch(var(--p)/0.15));
+  --primary-glow:  var(--fallback-p,oklch(var(--p)/0.3));
 
-  --danger:        #f87171;   /* red-400 */
-  --danger-dim:    rgba(248,113,113,0.12);
-  --warning:       #fbbf24;   /* amber-400 */
-  --warning-dim:   rgba(251,191,36,0.12);
-  --success:       #34d399;   /* emerald-400 */
-  --success-dim:   rgba(52,211,153,0.12);
-  --info:          #38bdf8;   /* sky-400 */
-  --info-dim:      rgba(56,189,248,0.12);
+  --danger:        var(--fallback-er,oklch(var(--er)/1));
+  --danger-dim:    var(--fallback-er,oklch(var(--er)/0.15));
+  --warning:       var(--fallback-wa,oklch(var(--wa)/1));
+  --warning-dim:   var(--fallback-wa,oklch(var(--wa)/0.15));
+  --success:       var(--fallback-su,oklch(var(--su)/1));
+  --success-dim:   var(--fallback-su,oklch(var(--su)/0.15));
+  --info:          var(--fallback-in,oklch(var(--in)/1));
+  --info-dim:      var(--fallback-in,oklch(var(--in)/0.15));
 
-  --text:          #e2e8f0;   /* slate-200 */
-  --text-2:        #8892a4;   /* slate-400 */
-  --muted:         #3d4667;
+  --text:          var(--fallback-bc,oklch(var(--bc)/1));
+  --text-2:        var(--fallback-bc,oklch(var(--bc)/0.7));
+  --muted:         var(--fallback-bc,oklch(var(--bc)/0.4));
 
-  --sidebar-bg:    #111318;
-  --sidebar-bdr:   rgba(255,255,255,0.05);
-  --sidebar-glow:  rgba(129,140,248,0.08);
-}
-
-/* ── CYBERPUNK (DaisyUI cyberpunk — yellow on black) ────────────── */
-[data-theme="cyberpunk"] {
-  --bg:            #0d0d0d;
-  --surface:       #191919;
-  --surface-2:     #222222;
-  --border:        rgba(255,225,0,0.12);
-  --border-strong: rgba(255,225,0,0.25);
-
-  --primary:       #ffe100;   /* DaisyUI cyberpunk exact yellow */
-  --primary-dim:   rgba(255,225,0,0.1);
-  --primary-glow:  rgba(255,225,0,0.3);
-
-  --danger:        #ff2d55;
-  --danger-dim:    rgba(255,45,85,0.12);
-  --warning:       #ff9500;
-  --warning-dim:   rgba(255,149,0,0.12);
-  --success:       #30d158;
-  --success-dim:   rgba(48,209,88,0.12);
-  --info:          #64d2ff;
-  --info-dim:      rgba(100,210,255,0.12);
-
-  --text:          #fffde7;
-  --text-2:        #bfb97a;
-  --muted:         #4a4520;
-
-  --sidebar-bg:    #080808;
-  --sidebar-bdr:   rgba(255,225,0,0.08);
-  --sidebar-glow:  rgba(255,225,0,0.08);
-}
-
-/* ── DRACULA (exact official Dracula palette) ───────────────────── */
-[data-theme="dracula"] {
-  --bg:            #282a36;
-  --surface:       #313342;
-  --surface-2:     #393c4e;
-  --border:        rgba(98,114,164,0.25);
-  --border-strong: rgba(98,114,164,0.45);
-
-  --primary:       #bd93f9;   /* dracula purple */
-  --primary-dim:   rgba(189,147,249,0.13);
-  --primary-glow:  rgba(189,147,249,0.3);
-
-  --danger:        #ff5555;   /* dracula red */
-  --danger-dim:    rgba(255,85,85,0.13);
-  --warning:       #ffb86c;   /* dracula orange */
-  --warning-dim:   rgba(255,184,108,0.13);
-  --success:       #50fa7b;   /* dracula green */
-  --success-dim:   rgba(80,250,123,0.13);
-  --info:          #8be9fd;   /* dracula cyan */
-  --info-dim:      rgba(139,233,253,0.13);
-
-  --text:          #f8f8f2;   /* dracula foreground */
-  --text-2:        #6272a4;   /* dracula comment */
-  --muted:         #44475a;   /* dracula current-line */
-
-  --sidebar-bg:    #21222c;
-  --sidebar-bdr:   rgba(68,71,90,0.6);
-  --sidebar-glow:  rgba(189,147,249,0.06);
-}
-
-/* ── SYNTHWAVE (80s retrowave aesthetic) ────────────────────────── */
-[data-theme="synthwave"] {
-  --bg:            #1a0533;
-  --surface:       #2d0d52;
-  --surface-2:     #3d1568;
-  --border:        rgba(255,45,156,0.18);
-  --border-strong: rgba(255,45,156,0.35);
-
-  --primary:       #ff2d9c;   /* hot pink */
-  --primary-dim:   rgba(255,45,156,0.13);
-  --primary-glow:  rgba(255,45,156,0.35);
-
-  --danger:        #ff4757;
-  --danger-dim:    rgba(255,71,87,0.13);
-  --warning:       #ffa502;
-  --warning-dim:   rgba(255,165,2,0.13);
-  --success:       #2ed573;
-  --success-dim:   rgba(46,213,115,0.13);
-  --info:          #00d4f5;   /* electric cyan */
-  --info-dim:      rgba(0,212,245,0.13);
-
-  --text:          #fce4ff;
-  --text-2:        #c080e0;
-  --muted:         #5a1a7a;
-
-  --sidebar-bg:    #110028;
-  --sidebar-bdr:   rgba(255,45,156,0.12);
-  --sidebar-glow:  rgba(255,45,156,0.12);
-}
-
-/* ── LUXURY (gold on near-black — premium) ──────────────────────── */
-[data-theme="luxury"] {
-  --bg:            #09090b;
-  --surface:       #141418;
-  --surface-2:     #1c1c22;
-  --border:        rgba(200,168,58,0.18);
-  --border-strong: rgba(200,168,58,0.35);
-
-  --primary:       #c8a83a;   /* DaisyUI luxury gold */
-  --primary-dim:   rgba(200,168,58,0.12);
-  --primary-glow:  rgba(200,168,58,0.3);
-
-  --danger:        #ef4444;
-  --danger-dim:    rgba(239,68,68,0.12);
-  --warning:       #d97706;
-  --warning-dim:   rgba(217,119,6,0.12);
-  --success:       #10b981;
-  --success-dim:   rgba(16,185,129,0.12);
-  --info:          #60a5fa;
-  --info-dim:      rgba(96,165,250,0.12);
-
-  --text:          #e8e0d0;
-  --text-2:        #8a8070;
-  --muted:         #3a3628;
-
-  --sidebar-bg:    #050505;
-  --sidebar-bdr:   rgba(200,168,58,0.1);
-  --sidebar-glow:  rgba(200,168,58,0.06);
-}
-
-/* ── BUSINESS (emerald on dark — CrowdStrike-like) ──────────────── */
-[data-theme="business"] {
-  --bg:            #1d232a;
-  --surface:       #252d36;
-  --surface-2:     #2e3744;
-  --border:        rgba(255,255,255,0.07);
-  --border-strong: rgba(255,255,255,0.13);
-
-  --primary:       #1eb854;   /* DaisyUI business green */
-  --primary-dim:   rgba(30,184,84,0.12);
-  --primary-glow:  rgba(30,184,84,0.28);
-
-  --danger:        #ff5861;
-  --danger-dim:    rgba(255,88,97,0.12);
-  --warning:       #fbbd23;
-  --warning-dim:   rgba(251,189,35,0.12);
-  --success:       #36d399;
-  --success-dim:   rgba(54,211,153,0.12);
-  --info:          #3abff8;
-  --info-dim:      rgba(58,191,248,0.12);
-
-  --text:          #a6adba;
-  --text-2:        #717c8a;
-  --muted:         #3a4452;
-
-  --sidebar-bg:    #161c22;
-  --sidebar-bdr:   rgba(255,255,255,0.05);
-  --sidebar-glow:  rgba(30,184,84,0.06);
-}
-
-/* ── LIGHT (Stripe / Linear light — clean professional) ─────────── */
-[data-theme="light"],
-[data-theme="corporate"] {
-  --bg:            #f8fafc;
-  --surface:       #ffffff;
-  --surface-2:     #f1f5f9;
-  --border:        rgba(15,23,42,0.09);
-  --border-strong: rgba(15,23,42,0.18);
-
-  --primary:       #4f46e5;   /* indigo-600 — perfect on white */
-  --primary-dim:   rgba(79,70,229,0.08);
-  --primary-glow:  rgba(79,70,229,0.2);
-
-  --danger:        #dc2626;
-  --danger-dim:    rgba(220,38,38,0.08);
-  --warning:       #d97706;
-  --warning-dim:   rgba(217,119,6,0.08);
-  --success:       #059669;
-  --success-dim:   rgba(5,150,105,0.08);
-  --info:          #0284c7;
-  --info-dim:      rgba(2,132,199,0.08);
-
-  --text:          #0f172a;   /* slate-900 */
-  --text-2:        #64748b;   /* slate-500 */
-  --muted:         #cbd5e1;
-
-  /* Light theme sidebar stays dark — like Figma, Notion, Slack */
-  --sidebar-bg:    #1e1e2e;
-  --sidebar-bdr:   rgba(255,255,255,0.06);
-  --sidebar-glow:  rgba(79,70,229,0.1);
+  /* Sidebar uses a slightly offset surface color (base-200/300) for natural contrast in all themes */
+  --sidebar-bg:    var(--surface-2);
+  --sidebar-bdr:   var(--border);
+  --sidebar-glow:  var(--primary-glow);
+  --sidebar-text:  var(--text);
+  --sidebar-muted: var(--muted);
 }
 
 

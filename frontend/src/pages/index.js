@@ -182,52 +182,20 @@ export default function Dashboard({ theme, switchTheme, themes }) {
         setStats(MOCK_STATS);
         setRiskDist(MOCK_RISK_DIST);
         setActivity(MOCK_ACTIVITY);   // ← was missing: chart received null and crashed
-      }
-
-      // Recent alerts — real data
-      setAlerts(alertItems.length > 0 ? alertItems.slice(0, 10) : MOCK_ALERTS);
-      setLastUpdated(new Date());
-      setError(null);
-    } catch (err) {
-      setError('Could not reach API — showing demo data.');
-      setStats(MOCK_STATS);
-      setRiskDist(MOCK_RISK_DIST);
-      setActivity(MOCK_ACTIVITY);
-      setAlerts(MOCK_ALERTS);
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    load();
-    // Auto-refresh every 30 seconds — always as a background refresh (no skeleton flash)
-    const timer = setInterval(() => load(true), 30_000);
-    return () => clearInterval(timer);
-  }, [load]);
-
-
-  const alertCount = stats?.alerts_today ?? 0;
-  // Stable text — only recomputes when lastUpdated changes, not on every render
-  const lastUpdatedText = lastUpdated
-    ? `Live data · ${lastUpdated.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
-    : null;
-
-  return (
-    <Layout alertCount={alertCount} theme={theme} switchTheme={switchTheme} themes={themes}>
+     <Layout alertCount={alertCount} theme={theme} switchTheme={switchTheme} themes={themes}>
       {/* Header row */}
-      <div className="flex items-center justify-between mb-6">
+      <div className="flex items-center justify-between mb-6 fade-up">
         <div>
           <p className="text-2xl font-bold" style={{ color: 'var(--text)' }}>Overview</p>
           <p className="text-sm mt-0.5" style={{ color: 'var(--muted)' }}>
-            Real-time APK fraud intelligence
+            Live Ops Center · Threat Intelligence
           </p>
         </div>
         <div className="flex items-center gap-3">
           {lastUpdatedText && !loading && (
-            <span className="flex items-center gap-1 text-xs" style={{ color: 'var(--muted)' }}>
-              <Database size={11} />{lastUpdatedText}
+            <span className="flex items-center gap-1 text-xs px-2 py-1 rounded-full border border-[var(--border)]" style={{ color: 'var(--success)' }}>
+              <span className="w-1.5 h-1.5 rounded-full pulse-dot" style={{ background: 'var(--success)' }} />
+              {lastUpdatedText}
             </span>
           )}
           <button
@@ -243,185 +211,185 @@ export default function Dashboard({ theme, switchTheme, themes }) {
       </div>
 
       {error && (
-        <div className="mb-5">
+        <div className="mb-5 fade-up">
           <AlertBanner type="warning" onClose={() => setError(null)}>{error}</AlertBanner>
         </div>
       )}
 
-      {/* â”€â”€ Stat cards â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
-        <StatCard
-          label="Total APKs Analyzed"
-          value={stats?.total_apks?.toLocaleString()}
-          icon={Layers}
-          color="#6366f1"
-          trend="All time"
-          loading={loading}
-        />
-        <StatCard
-          label="High Risk APKs"
-          value={stats?.high_risk?.toLocaleString()}
-          icon={ShieldAlert}
-          color="#ef4444"
-          trend="CRITICAL + HIGH"
-          loading={loading}
-        />
-        <StatCard
-          label="Active Campaigns"
-          value={stats?.campaigns?.toLocaleString()}
-          icon={TrendingUp}
-          color="#a855f7"
-          trend="Clustered fraud ops"
-          loading={loading}
-        />
-        <StatCard
-          label="Alerts Today"
-          value={stats?.alerts_today?.toLocaleString()}
-          icon={Bell}
-          color="#f59e0b"
-          trend="Last 24 hours"
-          loading={loading}
-        />
-      </div>
-
-      {/* â”€â”€ Charts row â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */}
-      <div className="grid grid-cols-1 lg:grid-cols-5 gap-4 mb-6">
-        {/* Risk Distribution Donut */}
-        <Card className="lg:col-span-2 flex flex-col">
-          <div className="flex items-center justify-between mb-4">
-            <h3 className="text-sm font-semibold" style={{ color: 'var(--text)' }}>Risk Distribution</h3>
-            <span className="text-xs px-2 py-0.5 rounded-full" style={{ background: 'var(--primary-dim)', color: 'var(--primary)' }}>
-              All APKs
-            </span>
+      {/* â”€â”€ MAIN DASHBOARD LAYOUT â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */}
+      <div className="flex flex-col lg:flex-row gap-6">
+        
+        {/* â”€â”€ LEFT COLUMN: ANALYTICS â”€â”€ */}
+        <div className="flex-1 flex flex-col gap-6">
+          
+          {/* Bento Stat Cards */}
+          <div className="grid grid-cols-2 gap-4 fade-up">
+            <StatCard
+              label="Total APKs Analyzed"
+              value={stats?.total_apks?.toLocaleString()}
+              icon={Layers}
+              colorVar="var(--primary)"
+              trend="All time"
+              loading={loading}
+            />
+            <StatCard
+              label="High Risk APKs"
+              value={stats?.high_risk?.toLocaleString()}
+              icon={ShieldAlert}
+              colorVar="var(--danger)"
+              trend="CRITICAL + HIGH"
+              loading={loading}
+            />
+            <StatCard
+              label="Active Campaigns"
+              value={stats?.campaigns?.toLocaleString()}
+              icon={TrendingUp}
+              colorVar="var(--secondary)"
+              trend="Clustered fraud ops"
+              loading={loading}
+            />
+            <StatCard
+              label="Alerts Today"
+              value={stats?.alerts_today?.toLocaleString()}
+              icon={Bell}
+              colorVar="var(--warning)"
+              trend="Last 24 hours"
+              loading={loading}
+            />
           </div>
-          {loading ? (
-            <div className="flex-1 flex items-center justify-center">
-              <Spinner size={32} />
-            </div>
-          ) : (
-            <ResponsiveContainer width="100%" height={220}>
-              <PieChart>
-                <Pie
-                  data={riskDist || []}
-                  cx="50%"
-                  cy="50%"
-                  innerRadius={55}
-                  outerRadius={85}
-                  paddingAngle={3}
-                  dataKey="value"
-                  strokeWidth={0}
-                >
-                  {(riskDist || []).map((entry, i) => (
-                    <Cell
-                      key={entry.name}
-                      fill={DONUT_COLORS[i]}
-                      opacity={0.9}
+
+          {/* Charts Row */}
+          <div className="grid grid-cols-1 xl:grid-cols-3 gap-4 fade-up" style={{ animationDelay: '0.1s' }}>
+            
+            {/* Campaign Activity Bar Chart (Span 2) */}
+            <Card className="xl:col-span-2 flex flex-col h-[300px]">
+              <div className="flex items-center justify-between mb-4">
+                <h3 className="text-sm font-semibold flex items-center gap-2" style={{ color: 'var(--text)' }}>
+                  <TrendingUp size={16} style={{ color: 'var(--primary)' }} />
+                  Campaign Activity
+                </h3>
+                <span className="text-xs px-2 py-0.5 rounded-full" style={{ background: 'var(--surface-2)', color: 'var(--muted)' }}>
+                  Last 7 days
+                </span>
+              </div>
+              {loading ? (
+                <div className="flex-1 flex items-center justify-center">
+                  <Spinner size={32} />
+                </div>
+              ) : (
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={activity || []} barGap={4} barSize={16}>
+                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--border)" />
+                    <XAxis dataKey="day" axisLine={false} tickLine={false} tick={{ fill: 'var(--muted)', fontSize: 11 }} />
+                    <YAxis axisLine={false} tickLine={false} tick={{ fill: 'var(--muted)', fontSize: 11 }} />
+                    <Tooltip content={<CustomTooltip />} cursor={{ fill: 'var(--surface-2)', opacity: 0.4 }} />
+                    <Bar dataKey="apks" name="APKs" fill="var(--fallback-p, oklch(var(--p)/1))" radius={[4, 4, 0, 0]} opacity={0.9} />
+                    <Bar dataKey="alerts" name="Alerts" fill="var(--fallback-er, oklch(var(--er)/1))" radius={[4, 4, 0, 0]} opacity={0.8} />
+                  </BarChart>
+                </ResponsiveContainer>
+              )}
+            </Card>
+
+            {/* Risk Distribution Donut (Span 1) */}
+            <Card className="xl:col-span-1 flex flex-col h-[300px]">
+              <div className="flex items-center justify-between mb-2">
+                <h3 className="text-sm font-semibold flex items-center gap-2" style={{ color: 'var(--text)' }}>
+                  <ShieldAlert size={16} style={{ color: 'var(--warning)' }} />
+                  Risk Distribution
+                </h3>
+              </div>
+              {loading ? (
+                <div className="flex-1 flex items-center justify-center">
+                  <Spinner size={32} />
+                </div>
+              ) : (
+                <ResponsiveContainer width="100%" height="100%">
+                  <PieChart>
+                    <Pie
+                      data={riskDist || []}
+                      cx="50%"
+                      cy="50%"
+                      innerRadius={60}
+                      outerRadius={85}
+                      paddingAngle={4}
+                      dataKey="value"
+                      strokeWidth={0}
+                    >
+                      {(riskDist || []).map((entry, i) => (
+                        <Cell key={entry.name} fill={DONUT_COLORS[i % DONUT_COLORS.length]} />
+                      ))}
+                    </Pie>
+                    <Tooltip content={<DonutTooltip />} />
+                    <Legend
+                      verticalAlign="bottom"
+                      height={36}
+                      iconType="circle"
+                      iconSize={8}
+                      formatter={(v) => <span style={{ color: 'var(--muted)', fontSize: 11 }}>{v}</span>}
                     />
-                  ))}
-                </Pie>
-                <Tooltip content={<DonutTooltip />} />
-                <Legend
-                  iconType="circle"
-                  iconSize={8}
-                  formatter={(v) => (
-                    <span style={{ color: 'var(--muted)', fontSize: 11 }}>{v}</span>
-                  )}
-                />
-              </PieChart>
-            </ResponsiveContainer>
-          )}
-        </Card>
-
-        {/* Campaign Activity Bar Chart */}
-        <Card className="lg:col-span-3 flex flex-col">
-          <div className="flex items-center justify-between mb-4">
-            <h3 className="text-sm font-semibold" style={{ color: 'var(--text)' }}>Campaign Activity</h3>
-            <span className="text-xs" style={{ color: 'var(--muted)' }}>Last 7 days</span>
+                  </PieChart>
+                </ResponsiveContainer>
+              )}
+            </Card>
           </div>
-          {loading ? (
-            <div className="flex-1 flex items-center justify-center">
-              <Spinner size={32} />
-            </div>
-          ) : (
-            <ResponsiveContainer width="100%" height={220}>
-              <BarChart data={activity || []} barGap={4} barSize={18}>
-                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--border)" />
-                <XAxis
-                  dataKey="day"
-                  axisLine={false}
-                  tickLine={false}
-                  tick={{ fill: 'var(--muted)', fontSize: 11 }}
-                />
-                <YAxis
-                  axisLine={false}
-                  tickLine={false}
-                  tick={{ fill: 'var(--muted)', fontSize: 11 }}
-                />
-                <Tooltip content={<CustomTooltip />} />
-                <Bar dataKey="apks" name="APKs" fill="#6366f1" radius={[4, 4, 0, 0]} opacity={0.85} />
-                <Bar dataKey="alerts" name="Alerts" fill="#ef4444" radius={[4, 4, 0, 0]} opacity={0.7} />
-              </BarChart>
-            </ResponsiveContainer>
-          )}
-        </Card>
-      </div>
-
-      {/* â”€â”€ Recent Alerts â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */}
-      <Card className="flex flex-col">
-        <div className="flex items-center justify-between mb-4">
-          <div className="flex items-center gap-2">
-            <AlertTriangle size={16} style={{ color: 'var(--warning)' }} />
-            <h3 className="text-sm font-semibold" style={{ color: 'var(--text)' }}>Recent Alerts</h3>
-            {!loading && alerts && (
-              <span
-                className="text-xs px-1.5 py-0.5 rounded-full font-mono"
-                style={{ background: 'var(--warning-dim)', color: 'var(--warning)' }}
-              >
-                {alerts.length}
-              </span>
-            )}
-          </div>
-          <Link href="/alerts">
-            <span className="flex items-center gap-1 text-xs hover:underline cursor-pointer" style={{ color: 'var(--primary)' }}>
-              View all <ChevronRight size={12} />
-            </span>
-          </Link>
         </div>
 
-        {loading ? (
-          <div className="space-y-3">
-            {[...Array(5)].map((_, i) => <div key={i} className="skeleton h-12" />)}
-          </div>
-        ) : (
-          <div className="space-y-1">
-            {alerts?.map((alert) => (
-              <div
-                key={alert.id}
-                className="flex items-center gap-4 px-4 py-3 rounded-xl hover:bg-[var(--surface-2)] transition-colors group"
-              >
-                <SeverityBadge severity={alert.severity} />
-                <div className="flex-1 min-w-0">
-                  <p className="text-sm font-medium truncate" style={{ color: 'var(--text)' }}>
-                    {alert.title || alert.description}
-                  </p>
-                  <p className="text-xs mt-0.5" style={{ color: 'var(--muted)' }}>
-                    {ALERT_TYPE_LABELS[alert.alert_type] || alert.alert_type}
-                  </p>
-                </div>
-                <div className="flex items-center gap-1.5 flex-shrink-0 text-xs" style={{ color: 'var(--muted)' }}>
-                  <Clock size={11} />
-                  {timeAgo(alert.created_at)}
-                </div>
-                <ExternalLink
-                  size={13}
-                  className="opacity-0 group-hover:opacity-60 transition-opacity"
-                  style={{ color: 'var(--primary)', flexShrink: 0 }}
-                />
+        {/* â”€â”€ RIGHT COLUMN: LIVE THREAT FEED â”€â”€ */}
+        <div className="w-full lg:w-96 flex-shrink-0 flex flex-col fade-up" style={{ animationDelay: '0.15s' }}>
+          <Card className="flex-1 flex flex-col overflow-hidden p-0 border-[var(--border-strong)]" style={{ maxHeight: 'calc(100vh - 120px)' }}>
+            {/* Header */}
+            <div className="flex items-center justify-between p-4 border-b" style={{ borderColor: 'var(--border)' }}>
+              <div className="flex items-center gap-2">
+                <div className="w-2 h-2 rounded-full pulse-dot" style={{ background: 'var(--danger)' }} />
+                <h3 className="text-sm font-bold uppercase tracking-wide" style={{ color: 'var(--text)' }}>Live Threat Feed</h3>
+                {!loading && alerts && (
+                  <span className="text-xs px-1.5 py-0.5 rounded-full font-mono ml-1" style={{ background: 'var(--danger-dim)', color: 'var(--danger)' }}>
+                    {alerts.length}
+                  </span>
+                )}
               </div>
-            ))}
-          </div>
-        )}
-      </Card>
+              <Link href="/alerts">
+                <span className="flex items-center gap-1 text-xs hover:underline cursor-pointer" style={{ color: 'var(--primary)' }}>
+                  View all <ChevronRight size={12} />
+                </span>
+              </Link>
+            </div>
+
+            {/* Scrolling Feed */}
+            <div className="flex-1 overflow-y-auto p-2 space-y-1">
+              {loading ? (
+                <div className="p-2 space-y-3">
+                  {[...Array(6)].map((_, i) => <div key={i} className="skeleton h-14 rounded-lg" />)}
+                </div>
+              ) : (
+                alerts?.map((alert) => (
+                  <div
+                    key={alert.id}
+                    className="flex flex-col gap-2 p-3 rounded-xl hover:bg-[var(--surface-2)] border border-transparent hover:border-[var(--border)] transition-all cursor-pointer group"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <SeverityBadge severity={alert.severity} className="scale-90 origin-top-left" />
+                      <div className="flex items-center gap-1 flex-shrink-0 text-[10px] font-mono" style={{ color: 'var(--muted)' }}>
+                        <Clock size={10} />
+                        {timeAgo(alert.created_at)}
+                      </div>
+                    </div>
+                    <p className="text-sm font-medium leading-snug line-clamp-2" style={{ color: 'var(--text)' }}>
+                      {alert.title || alert.description}
+                    </p>
+                    <div className="flex items-center justify-between mt-1">
+                      <p className="text-xs" style={{ color: 'var(--primary)' }}>
+                        {ALERT_TYPE_LABELS[alert.alert_type] || alert.alert_type}
+                      </p>
+                      <ExternalLink size={12} className="opacity-0 group-hover:opacity-100 transition-opacity" style={{ color: 'var(--text-2)' }} />
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </Card>
+        </div>
+      </div>
     </Layout>
   );
 }

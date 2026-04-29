@@ -2,14 +2,12 @@ import '@/styles/globals.css';
 import { useEffect, useState } from 'react';
 
 const THEMES = [
-  'dark',       // Linear-style indigo on near-black
-  'night',      // Deep navy — same tokens
-  'dracula',    // Official Dracula palette
-  'cyberpunk',  // DaisyUI yellow on black
-  'synthwave',  // Hot-pink retrowave
-  'luxury',     // Gold on jet-black
-  'business',   // Emerald on dark — CrowdStrike-like
-  'light',      // Clean white — Stripe-like
+  "light", "dark", "cupcake", "bumblebee", "emerald", "corporate",
+  "synthwave", "retro", "cyberpunk", "valentine", "halloween", "garden",
+  "forest", "aqua", "lofi", "pastel", "fantasy", "wireframe", "black",
+  "luxury", "dracula", "cmyk", "autumn", "business", "acid", "lemonade",
+  "night", "coffee", "winter", "dim", "nord", "sunset",
+  "caramellatte", "abyss", "silk"
 ];
 const DEFAULT_THEME = 'dark';
 

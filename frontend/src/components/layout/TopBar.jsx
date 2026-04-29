@@ -14,35 +14,12 @@ const PAGE_TITLES = {
   '/settings':      'Settings',
 };
 
-const THEMES = [
-  { id: 'dark',      icon: '🌑', label: 'Dark',      desc: 'Indigo on charcoal'  },
-  { id: 'night',     icon: '🌙', label: 'Night',     desc: 'Deep navy blue'      },
-  { id: 'dracula',   icon: '🧛', label: 'Dracula',   desc: 'Official Dracula'    },
-  { id: 'cyberpunk', icon: '⚡', label: 'Cyberpunk', desc: 'Yellow on black'     },
-  { id: 'synthwave', icon: '🎹', label: 'Synthwave', desc: 'Hot pink on purple'  },
-  { id: 'luxury',    icon: '✨', label: 'Luxury',    desc: 'Gold on jet black'   },
-  { id: 'business',  icon: '📊', label: 'Business',  desc: 'Emerald on dark'     },
-  { id: 'light',     icon: '☀️', label: 'Light',     desc: 'Clean white'         },
-];
 
-export default function TopBar({ alertCount = 0, theme, switchTheme }) {
+
+export default function TopBar({ alertCount = 0, theme, switchTheme, themes }) {
   const { pathname } = useRouter();
   const title = PAGE_TITLES[pathname] ?? 'Suraksha';
-  const [showPicker, setShowPicker] = useState(false);
   const [isSimulating, setIsSimulating] = useState(false);
-  const pickerRef = useRef(null);
-
-  const currentTheme = THEMES.find(t => t.id === theme) ?? THEMES[0];
-
-  useEffect(() => {
-    const handler = (e) => {
-      if (pickerRef.current && !pickerRef.current.contains(e.target)) {
-        setShowPicker(false);
-      }
-    };
-    document.addEventListener('mousedown', handler);
-    return () => document.removeEventListener('mousedown', handler);
-  }, []);
 
   return (
     <header
@@ -108,79 +85,22 @@ export default function TopBar({ alertCount = 0, theme, switchTheme }) {
         </button>
 
         {/* Theme picker */}
-        <div className="relative" ref={pickerRef}>
-          <button
-            onClick={() => setShowPicker(v => !v)}
-            className="flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-[12px] font-medium transition-all"
+        <div className="relative">
+          <select
+            className="select select-bordered select-sm w-36 font-medium capitalize"
+            value={theme}
+            onChange={(e) => switchTheme?.(e.target.value)}
+            aria-label="Select UI theme"
             style={{
-              background: showPicker ? 'var(--primary-dim)' : 'var(--surface)',
-              border: '1px solid var(--border-strong)',
-              color: showPicker ? 'var(--primary)' : 'var(--text-2)',
+              background: 'var(--surface)',
+              borderColor: 'var(--border-strong)',
+              color: 'var(--text)',
             }}
-            title="Switch theme"
           >
-            <span className="leading-none">{currentTheme.icon}</span>
-            <span className="hidden sm:inline">{currentTheme.label}</span>
-            <ChevronDown
-              size={11}
-              strokeWidth={2.5}
-              style={{
-                transform: showPicker ? 'rotate(180deg)' : 'none',
-                transition: 'transform 0.18s ease',
-              }}
-            />
-          </button>
-
-          {showPicker && (
-            <div
-              className="absolute right-0 top-[42px] z-50 rounded-xl p-1 w-[210px] shadow-2xl"
-              style={{
-                background: 'var(--surface)',
-                border: '1px solid var(--border-strong)',
-                boxShadow: '0 16px 48px rgba(0,0,0,0.35)',
-              }}
-            >
-              <p className="label-xs px-3 py-2 opacity-60">Appearance</p>
-              {THEMES.map(t => {
-                const isActive = t.id === theme;
-                return (
-                  <button
-                    key={t.id}
-                    onClick={() => { switchTheme?.(t.id); setShowPicker(false); }}
-                    className="flex items-center gap-2.5 w-full px-3 py-2 rounded-lg text-left transition-colors"
-                    style={{
-                      background: isActive ? 'var(--primary-dim)' : 'transparent',
-                      color: 'var(--text)',
-                    }}
-                    onMouseEnter={e => { if (!isActive) e.currentTarget.style.background = 'var(--bg)'; }}
-                    onMouseLeave={e => { if (!isActive) e.currentTarget.style.background = 'transparent'; }}
-                  >
-                    <span className="text-base w-5 text-center leading-none flex-shrink-0">
-                      {t.icon}
-                    </span>
-                    <div className="flex-1 min-w-0">
-                      <p
-                        className="text-[13px] font-medium leading-none"
-                        style={{ color: isActive ? 'var(--primary)' : 'var(--text)' }}
-                      >
-                        {t.label}
-                      </p>
-                      <p className="text-[11px] mt-0.5" style={{ color: 'var(--text-2)' }}>
-                        {t.desc}
-                      </p>
-                    </div>
-                    {isActive && (
-                      <Check
-                        size={14}
-                        strokeWidth={2.5}
-                        style={{ color: 'var(--primary)', flexShrink: 0 }}
-                      />
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          )}
+            {(themes || []).map(t => (
+              <option key={t} value={t}>{t}</option>
+            ))}
+          </select>
         </div>
 
         {/* Alerts bell */}

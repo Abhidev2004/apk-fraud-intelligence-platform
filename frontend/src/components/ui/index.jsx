@@ -16,11 +16,11 @@ export function RiskBadge({ level, className }) {
 }
 
 export function SeverityBadge({ severity, className }) {
-  const color = SEVERITY_COLORS[severity?.toUpperCase()] || '#64748b';
+  const color = SEVERITY_COLORS[severity?.toUpperCase()] || 'var(--muted)';
   return (
     <span
       className={clsx('inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold uppercase', className)}
-      style={{ background: `${color}22`, color, border: `1px solid ${color}44` }}
+      style={{ background: `var(--fallback-${color.replace('var(--','').replace(')','')}-dim,oklch(${color}/0.15))`, color, border: `1px solid ${color}` }}
     >
       {severity}
     </span>
@@ -61,14 +61,17 @@ export function Card({ children, className, glass = true, hover = false }) {
 
 // ── StatCard ─────────────────────────────────────────────────────────────
 
-export function StatCard({ label, value, icon: Icon, color = '#6366f1', trend, loading }) {
+export function StatCard({ label, value, icon: Icon, colorVar = 'var(--primary)', trend, loading }) {
+  // Try to use the -dim token for backgrounds if possible, or fallback to the same color
+  const bg = colorVar.includes('var(--') ? `var(--fallback-${colorVar.replace('var(--','').replace(')','')}-dim,oklch(${colorVar}/0.15))` : `${colorVar}22`;
+  
   return (
     <div className="stat-card glass p-5 flex flex-col gap-3 hover:scale-[1.02] transition-all duration-200">
       <div className="flex items-center justify-between">
         <span className="text-sm font-medium" style={{ color: 'var(--muted)' }}>{label}</span>
         <span
           className="w-9 h-9 flex items-center justify-center rounded-xl"
-          style={{ background: `${color}22`, color }}
+          style={{ background: bg, color: colorVar }}
         >
           {Icon && <Icon size={18} strokeWidth={2} />}
         </span>

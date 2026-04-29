@@ -30,7 +30,7 @@ export default function Sidebar({ collapsed, onToggle }) {
         className={`flex items-center gap-3 border-b py-[18px] flex-shrink-0 ${
           collapsed ? 'px-4 justify-center' : 'px-5'
         }`}
-        style={{ borderColor: 'rgba(255,255,255,0.06)' }}
+        style={{ borderColor: 'var(--border)' }}
       >
         <div
           className="w-7 h-7 rounded-lg flex items-center justify-center flex-shrink-0"
@@ -39,16 +39,16 @@ export default function Sidebar({ collapsed, onToggle }) {
             boxShadow: '0 2px 10px var(--primary-glow)',
           }}
         >
-          <Zap size={14} color="#fff" strokeWidth={2.5} />
+          <Zap size={14} className="text-primary-content" strokeWidth={2.5} />
         </div>
         {!collapsed && (
           <div className="overflow-hidden">
-            <p className="text-[13px] font-bold leading-none text-white tracking-tight">
-              Suraksha
+            <p className="text-[13px] font-bold leading-none tracking-tight" style={{ color: 'var(--sidebar-text)' }}>
+              APK Fraud Detection
             </p>
             <p
               className="text-[10px] font-semibold tracking-widest uppercase mt-1"
-              style={{ color: 'rgba(255,255,255,0.3)' }}
+              style={{ color: 'var(--sidebar-muted)' }}
             >
               Threat Intel
             </p>
@@ -73,7 +73,7 @@ export default function Sidebar({ collapsed, onToggle }) {
                     fontWeight: 700,
                     letterSpacing: '0.12em',
                     textTransform: 'uppercase',
-                    color: 'rgba(255,255,255,0.2)',
+                    color: 'var(--sidebar-muted)',
                   }}
                 >
                   {section}
@@ -90,7 +90,7 @@ export default function Sidebar({ collapsed, onToggle }) {
                     size={16}
                     strokeWidth={isActive ? 2.5 : 1.8}
                     style={{
-                      color: isActive ? 'var(--primary)' : 'rgba(255,255,255,0.42)',
+                      color: isActive ? 'var(--primary)' : 'var(--sidebar-muted)',
                       flexShrink: 0,
                       transition: 'color 0.14s',
                     }}
@@ -99,7 +99,7 @@ export default function Sidebar({ collapsed, onToggle }) {
                     <span
                       className="text-[13px] truncate leading-none"
                       style={{
-                        color: isActive ? '#fff' : 'rgba(255,255,255,0.55)',
+                        color: isActive ? 'var(--sidebar-text)' : 'var(--sidebar-muted)',
                         fontWeight: isActive ? 600 : 450,
                         transition: 'color 0.14s',
                       }}
@@ -128,12 +128,12 @@ export default function Sidebar({ collapsed, onToggle }) {
         className={`border-t flex items-center gap-2 flex-shrink-0 ${
           collapsed ? 'p-3 justify-center' : 'px-4 py-3 justify-between'
         }`}
-        style={{ borderColor: 'rgba(255,255,255,0.06)' }}
+        style={{ borderColor: 'var(--border)' }}
       >
         {!collapsed && (
           <div className="flex items-center gap-2 min-w-0">
             <Radio size={10} style={{ color: 'var(--success)', flexShrink: 0 }} />
-            <span className="text-[11px] truncate" style={{ color: 'rgba(255,255,255,0.28)' }}>
+            <span className="text-[11px] truncate" style={{ color: 'var(--sidebar-muted)' }}>
               Live monitoring
             </span>
             <span
@@ -144,10 +144,8 @@ export default function Sidebar({ collapsed, onToggle }) {
         )}
         <button
           onClick={onToggle}
-          className="w-6 h-6 rounded-md flex items-center justify-center flex-shrink-0 transition-colors"
-          style={{ color: 'rgba(255,255,255,0.28)' }}
-          onMouseEnter={e => e.currentTarget.style.background = 'rgba(255,255,255,0.08)'}
-          onMouseLeave={e => e.currentTarget.style.background = 'transparent'}
+          className="w-6 h-6 rounded-md flex items-center justify-center flex-shrink-0 transition-colors hover:bg-[var(--surface-2)]"
+          style={{ color: 'var(--sidebar-muted)' }}
         >
           {collapsed ? <ChevronRight size={12} /> : <ChevronLeft size={12} />}
         </button>
