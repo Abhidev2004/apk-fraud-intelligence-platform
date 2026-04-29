@@ -90,6 +90,7 @@ celery_app.conf.update(
     task_acks_late=True,             # ack only after task completes (safer)
     worker_prefetch_multiplier=1,    # one task at a time per worker slot
     task_reject_on_worker_lost=True,
+    broker_connection_retry_on_startup=True,  # suppress Celery 6.0 warning
 
     # ── Global hard time limit (tasks set their own soft limits) ───────────
     task_time_limit=700,             # absolute ceiling across all queues

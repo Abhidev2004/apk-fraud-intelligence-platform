@@ -1,8 +1,8 @@
 import dynamic from 'next/dynamic';
 import { useState, useEffect, useCallback } from 'react';
-import { Eye, EyeOff } from 'lucide-react';
+import { Network, RefreshCw } from 'lucide-react';
 import Layout from '@/components/layout/Layout';
-import { Spinner, AlertBanner } from '@/components/ui';
+import { Spinner } from '@/components/ui';
 import { getGraphOverview } from '@/utils/api';
 import { normalizeGraphData, MOCK_GRAPH } from '@/components/graph/graphData';
 
@@ -18,21 +18,28 @@ const FraudGraph = dynamic(
 
 export default function GraphPage({ theme, switchTheme, themes }) {
   const [graphData, setGraphData] = useState(null);
-  const [loading, setLoading]     = useState(true);
-  const [apiDown, setApiDown]     = useState(false);
-  const [showDemo, setShowDemo]   = useState(false);
+  const [loading,   setLoading]   = useState(true);
+  const [apiDown,   setApiDown]   = useState(false);
 
   const fetchGraph = useCallback(() => {
     getGraphOverview()
       .then(r => {
         const raw = r.data?.data || r.data;
-        setGraphData(normalizeGraphData(raw));
-        setApiDown(false);
-        setShowDemo(false); // auto-recover when API comes back
+        const normalized = normalizeGraphData(raw);
+        // If API returned 0 nodes, fall back to mock so graph is never empty
+        if (!normalized?.nodes?.length) {
+          setGraphData(MOCK_GRAPH);
+          setApiDown(false);
+        } else {
+          setGraphData(normalized);
+          setApiDown(false);
+        }
         setLoading(false);
       })
       .catch(() => {
+        // Auto-show demo graph when API is down — no manual toggle needed
         setApiDown(true);
+        setGraphData(MOCK_GRAPH);
         setLoading(false);
       });
   }, []);
@@ -41,38 +48,49 @@ export default function GraphPage({ theme, switchTheme, themes }) {
     let mounted = true;
     const safeFetch = () => { if (mounted) fetchGraph(); };
     safeFetch();
-    const interval = setInterval(safeFetch, 2500);
+    // Poll every 5s (was 2.5s — less aggressive)
+    const interval = setInterval(safeFetch, 5000);
     return () => { mounted = false; clearInterval(interval); };
   }, [fetchGraph]);
 
-  // Decide what to render in the graph
-  const displayData = apiDown && showDemo ? MOCK_GRAPH : graphData;
-
   return (
     <Layout theme={theme} switchTheme={switchTheme} themes={themes}>
-      <div className="flex flex-col gap-4 h-[calc(100vh-3.5rem-3rem)]">
+      <div className="flex flex-col gap-3 h-[calc(100vh-3.5rem-3rem)]">
 
-        {/* API-down banner with demo toggle */}
-        {apiDown && (
-          <div
-            className="flex items-center justify-between gap-4 px-4 py-3 rounded-xl text-sm"
-            style={{ background: 'var(--warning-dim)', border: '1px solid var(--warning)', color: 'var(--warning)' }}
-          >
-            <span>⚠ Graph API unavailable — live data cannot be loaded.</span>
+        {/* Header row */}
+        <div className="flex items-center justify-between flex-shrink-0">
+          <div className="flex items-center gap-2">
+            <div className="w-8 h-8 rounded-xl flex items-center justify-center" style={{ background: 'var(--primary-dim)' }}>
+              <Network size={15} style={{ color: 'var(--primary)' }} />
+            </div>
+            <div>
+              <p className="text-sm font-semibold" style={{ color: 'var(--text)' }}>Fraud Attribution Graph</p>
+              <p className="text-xs" style={{ color: 'var(--muted)' }}>
+                {apiDown
+                  ? 'Showing demo data — Neo4j offline'
+                  : graphData
+                    ? `${graphData.nodes?.length || 0} nodes · ${graphData.edges?.length || 0} edges`
+                    : 'Loading live graph…'}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {apiDown && (
+              <span className="text-xs px-2.5 py-1 rounded-full"
+                style={{ background: 'var(--warning-dim)', color: 'var(--warning)', border: '1px solid rgba(251,191,36,0.2)' }}>
+                Demo Mode
+              </span>
+            )}
             <button
-              onClick={() => setShowDemo(v => !v)}
-              className="flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-semibold transition-all border"
-              style={{
-                borderColor: showDemo ? 'var(--warning)' : 'var(--border)',
-                background: showDemo ? 'var(--warning)' : 'transparent',
-                color: showDemo ? 'var(--bg)' : 'var(--warning)',
-              }}
+              onClick={() => { setLoading(true); fetchGraph(); }}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors hover:border-[var(--primary)] hover:text-[var(--primary)]"
+              style={{ borderColor: 'var(--border)', color: 'var(--muted)' }}
             >
-              {showDemo ? <Eye size={12} /> : <EyeOff size={12} />}
-              {showDemo ? 'Demo ON' : 'Demo OFF'}
+              <RefreshCw size={12} /> Refresh
             </button>
           </div>
-        )}
+        </div>
 
         {/* Full-height graph canvas */}
         <div className="flex-1 glass-card overflow-hidden relative" style={{ minHeight: 500 }}>
@@ -83,15 +101,8 @@ export default function GraphPage({ theme, switchTheme, themes }) {
                 <p className="text-xs" style={{ color: 'var(--muted)' }}>Loading fraud graph…</p>
               </div>
             </div>
-          ) : apiDown && !showDemo ? (
-            <div className="flex items-center justify-center h-full flex-col gap-4">
-              <EyeOff size={40} style={{ color: 'var(--muted)', opacity: 0.4 }} />
-              <p className="text-sm" style={{ color: 'var(--muted)' }}>
-                API is offline. Enable the Demo Graph above to preview a sample.
-              </p>
-            </div>
           ) : (
-            <FraudGraph graphData={displayData} loading={false} />
+            <FraudGraph graphData={graphData} loading={false} />
           )}
         </div>
       </div>

@@ -9,13 +9,15 @@ export const RISK_COLORS = {
 
 // Neo4j node type → color
 export const NODE_COLORS = {
-  APK:         '#6366f1',
-  Certificate: '#38bdf8',
-  Permission:  '#f59e0b',
-  Domain:      '#10b981',
-  IP:          '#ef4444',
-  Campaign:    '#a855f7',
-  Developer:   '#fb923c',
+  APK:         '#6366f1',  // indigo  — mallware sample
+  Certificate: '#38bdf8',  // sky     — signing identity
+  Permission:  '#f59e0b',  // amber   — capability
+  Domain:      '#10b981',  // emerald — C2 infrastructure
+  IP:          '#ef4444',  // red     — threat IP
+  IPAddress:   '#ef4444',  // alias for backend label
+  Campaign:    '#a855f7',  // purple  — attribution cluster
+  Developer:   '#fb923c',  // orange  — threat actor
+  Brand:       '#f43f5e',  // rose    — impersonation target
 };
 
 // Status → badge color

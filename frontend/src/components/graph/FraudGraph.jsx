@@ -3,25 +3,25 @@ import { SigmaContainer, useLoadGraph, useRegisterEvents, useSigma } from '@reac
 import '@react-sigma/core/lib/style.css';
 import Graph from 'graphology';
 import forceAtlas2 from 'graphology-layout-forceatlas2';
-import circular from 'graphology-layout/circular';
-import { nodeSize, nodeColor, edgeColor, MOCK_GRAPH, normalizeGraphData, NODE_TYPES, RISK_LEVELS } from './graphData';
+import { nodeSize, nodeColor, edgeColor, edgeLabel, MOCK_GRAPH, normalizeGraphData, NODE_TYPES, RISK_LEVELS } from './graphData';
 import { NODE_COLORS } from '@/utils/colors';
 import NodePanel from './NodePanel';
-import { RotateCcw, Download, Filter, BarChart3 } from 'lucide-react';
+import {
+  RotateCcw, Download, Filter, BarChart3,
+  Search, X, Play, Zap,
+} from 'lucide-react';
+import { simulateCampaign } from '@/utils/api';
 
-// ── Graph loader inner component (must be inside SigmaContainer) ──────────
-// ── Graph loader inner component (must be inside SigmaContainer) ──────────
+// ── Graph loader inner component ──────────────────────────────────────────
 function GraphLoader({ graphData, filters, onNodeClick, highlightedNodes }) {
   const loadGraph      = useLoadGraph();
-  const registerEvents = useRegisterEvents();   // v5: returns setEventHandlers()
+  const registerEvents = useRegisterEvents();
   const sigma          = useSigma();
 
-  // Build and load the graphology graph
   useEffect(() => {
     if (!graphData?.nodes?.length) return;
 
     const g = new Graph({ multi: false, type: 'undirected' });
-
     const existingG = sigma.getGraph();
 
     graphData.nodes.forEach(n => {
@@ -30,16 +30,20 @@ function GraphLoader({ graphData, filters, onNodeClick, highlightedNodes }) {
       if (!riskFilter || !typeFilter) return;
 
       const isHighlighted = highlightedNodes.size === 0 || highlightedNodes.has(n.id);
+      const color = nodeColor(n.type);
+
       try {
         const existingX = existingG.hasNode(n.id) ? existingG.getNodeAttribute(n.id, 'x') : null;
         const existingY = existingG.hasNode(n.id) ? existingG.getNodeAttribute(n.id, 'y') : null;
-        
+
         g.addNode(n.id, {
           label:         n.label,
           size:          nodeSize(n.type, n.risk_score),
-          color:         isHighlighted ? nodeColor(n.type) : `${nodeColor(n.type)}55`,
+          color:         isHighlighted ? color : `${color}44`,
+          borderColor:   isHighlighted ? color : `${color}22`,
           x:             existingX !== null ? existingX : Math.random() * 100 - 50,
           y:             existingY !== null ? existingY : Math.random() * 100 - 50,
+          // Store all attributes for NodePanel
           _type:         n.type,
           _riskScore:    n.risk_score,
           _riskLevel:    n.risk_level,
@@ -49,6 +53,10 @@ function GraphLoader({ graphData, filters, onNodeClick, highlightedNodes }) {
           _campSize:     n.campaign_size,
           _selfSigned:   n.self_signed,
           _country:      n.country,
+          _asn:          n.asn,
+          _description:  n.description,
+          _isPhishing:   n.is_phishing,
+          _subjectCn:    n.subject_cn,
         });
       } catch {}
     });
@@ -58,21 +66,28 @@ function GraphLoader({ graphData, filters, onNodeClick, highlightedNodes }) {
       try {
         if (!g.hasEdge(e.source, e.target)) {
           g.addEdge(e.source, e.target, {
-            label: e.relationship,
+            label: edgeLabel(e.relationship),
             color: edgeColor(e.relationship),
-            size:  e.relationship === 'BELONGS_TO' ? 2 : 1,
+            size:  ['BELONGS_TO','MEMBER_OF','IMPERSONATES'].includes(e.relationship) ? 2 : 1.2,
           });
         }
       } catch {}
     });
 
-    // Layout: Only run ForceAtlas2
-    forceAtlas2.assign(g, { iterations: 120, settings: forceAtlas2.inferSettings(g) });
+    // ForceAtlas2 layout
+    forceAtlas2.assign(g, {
+      iterations: 150,
+      settings: {
+        ...forceAtlas2.inferSettings(g),
+        gravity: 0.5,
+        scalingRatio: 4,
+        strongGravityMode: false,
+      },
+    });
 
     loadGraph(g);
   }, [graphData, filters, highlightedNodes, loadGraph]);
 
-  // v5 API: call registerEvents() inside useEffect with stable handler
   useEffect(() => {
     registerEvents({
       clickNode: ({ node }) => {
@@ -91,6 +106,10 @@ function GraphLoader({ graphData, filters, onNodeClick, highlightedNodes }) {
             campaign_size: attr._campSize,
             self_signed:   attr._selfSigned,
             country:       attr._country,
+            asn:           attr._asn,
+            description:   attr._description,
+            is_phishing:   attr._isPhishing,
+            subject_cn:    attr._subjectCn,
           });
         } catch(e) { console.warn('clickNode error', e); }
       },
@@ -104,15 +123,73 @@ function GraphLoader({ graphData, filters, onNodeClick, highlightedNodes }) {
   return null;
 }
 
+// ── Search bar ────────────────────────────────────────────────────────────
+function SearchBar({ graphData, onHighlight, onClear }) {
+  const [query, setQuery] = useState('');
+  const [results, setResults] = useState([]);
+  const [open, setOpen] = useState(false);
+
+  const handleSearch = (q) => {
+    setQuery(q);
+    if (!q.trim()) { setResults([]); onClear(); return; }
+    const lq = q.toLowerCase();
+    const matched = (graphData?.nodes || [])
+      .filter(n => n.label?.toLowerCase().includes(lq))
+      .slice(0, 8);
+    setResults(matched);
+    setOpen(matched.length > 0);
+    if (matched.length > 0) onHighlight(new Set(matched.map(n => n.id)));
+  };
+
+  const clear = () => { setQuery(''); setResults([]); setOpen(false); onClear(); };
+
+  return (
+    <div className="absolute top-3 left-1/2 z-20" style={{ transform: 'translateX(-50%)', width: 260 }}>
+      <div className="relative">
+        <Search size={12} className="absolute left-3 top-1/2" style={{ transform: 'translateY(-50%)', color: 'var(--muted)' }} />
+        <input
+          value={query}
+          onChange={e => handleSearch(e.target.value)}
+          onFocus={() => results.length && setOpen(true)}
+          placeholder="Search nodes…"
+          className="w-full pl-8 pr-7 py-1.5 rounded-xl text-xs outline-none glass"
+          style={{ border: '1px solid var(--border)', color: 'var(--text)', background: 'var(--surface)' }}
+        />
+        {query && (
+          <button onClick={clear} className="absolute right-2 top-1/2" style={{ transform: 'translateY(-50%)', color: 'var(--muted)' }}>
+            <X size={11} />
+          </button>
+        )}
+      </div>
+      {open && results.length > 0 && (
+        <div className="glass rounded-xl mt-1 shadow-2xl overflow-hidden" style={{ border: '1px solid var(--border)' }}>
+          {results.map(n => (
+            <button
+              key={n.id}
+              onClick={() => { setOpen(false); }}
+              className="w-full flex items-center gap-2 px-3 py-2 text-left hover:bg-[var(--surface-2)] transition-colors"
+            >
+              <span className="w-2 h-2 rounded-full flex-shrink-0"
+                style={{ background: NODE_COLORS[n.type] || '#6366f1' }} />
+              <span className="text-xs truncate" style={{ color: 'var(--text)' }}>{n.label}</span>
+              <span className="text-[9px] ml-auto flex-shrink-0" style={{ color: 'var(--muted)' }}>{n.type}</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 // ── Controls overlay ──────────────────────────────────────────────────────
-function Controls({ filters, setFilters, onReset, onExport, graphData }) {
+function Controls({ filters, setFilters, onReset, onExport, onSimulate, simulating }) {
   const [open, setOpen] = useState(false);
 
   const toggle = (arr, val) => arr.includes(val) ? arr.filter(x => x !== val) : [...arr, val];
 
   return (
     <div className="absolute top-3 left-3 z-20 flex flex-col gap-2">
-      {/* Filter button */}
+      {/* Filter panel */}
       <button
         onClick={() => setOpen(!open)}
         className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium glass transition-colors"
@@ -146,26 +223,25 @@ function Controls({ filters, setFilters, onReset, onExport, graphData }) {
           <p className="text-[10px] uppercase tracking-wider font-semibold mb-2" style={{ color: 'var(--muted)' }}>Risk Level</p>
           <div className="space-y-1">
             {RISK_LEVELS.map(r => {
-              const colors = { CRITICAL:'#ef4444',HIGH:'#f59e0b',MEDIUM:'#6366f1',LOW:'#10b981' };
+              const riskColors = { CRITICAL:'#ef4444', HIGH:'#f59e0b', MEDIUM:'#6366f1', LOW:'#10b981' };
               return (
                 <label key={r} className="flex items-center gap-2 cursor-pointer">
                   <input type="checkbox"
                     checked={!filters.risks.length || filters.risks.includes(r)}
                     onChange={() => setFilters(f => ({ ...f, risks: toggle(f.risks, r) }))}
                     className="w-3.5 h-3.5 rounded"
-                    style={{ accentColor: colors[r] }}
+                    style={{ accentColor: riskColors[r] }}
                   />
-                  <span className="text-xs" style={{ color: colors[r] }}>{r}</span>
+                  <span className="text-xs" style={{ color: riskColors[r] }}>{r}</span>
                 </label>
               );
             })}
           </div>
 
-          {/* Reset */}
           <button onClick={() => setFilters({ types: [], risks: [] })}
             className="w-full mt-3 py-1.5 rounded-lg text-xs border transition-colors hover:border-[var(--primary)] hover:text-[var(--primary)]"
             style={{ borderColor: 'var(--border)', color: 'var(--muted)' }}>
-            Clear filters
+            Clear all
           </button>
         </div>
       )}
@@ -174,16 +250,32 @@ function Controls({ filters, setFilters, onReset, onExport, graphData }) {
       <button onClick={onReset}
         className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium glass"
         style={{ color: 'var(--muted)', border: '1px solid var(--border)' }}
-        title="Reset layout">
+        title="Reset view">
         <RotateCcw size={12} /> Reset
       </button>
 
-      {/* Export */}
+      {/* Export PNG */}
       <button onClick={onExport}
         className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium glass"
         style={{ color: 'var(--muted)', border: '1px solid var(--border)' }}
         title="Export PNG">
         <Download size={12} /> Export
+      </button>
+
+      {/* Simulate live campaign */}
+      <button
+        onClick={onSimulate}
+        disabled={simulating}
+        className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium transition-colors"
+        style={{
+          background: simulating ? 'var(--primary-dim)' : 'var(--primary)',
+          color: simulating ? 'var(--primary)' : 'white',
+          border: `1px solid var(--primary)`,
+          opacity: simulating ? 0.7 : 1,
+        }}
+        title="Inject a live fraud campaign into Neo4j">
+        {simulating ? <Zap size={12} className="animate-pulse" /> : <Play size={12} />}
+        {simulating ? 'Injecting…' : 'Simulate'}
       </button>
     </div>
   );
@@ -193,16 +285,21 @@ function Controls({ filters, setFilters, onReset, onExport, graphData }) {
 function StatsOverlay({ graphData }) {
   const nodes = graphData?.nodes || [];
   const edges = graphData?.edges || [];
-  const campaigns  = nodes.filter(n => n.type === 'Campaign').length;
-  const highRisk   = nodes.filter(n => n.risk_level === 'CRITICAL' || n.risk_level === 'HIGH').length;
+
+  const byType = {
+    APKs:     nodes.filter(n => n.type === 'APK').length,
+    Campaigns:nodes.filter(n => n.type === 'Campaign').length,
+    Domains:  nodes.filter(n => n.type === 'Domain').length,
+    'High Risk': nodes.filter(n => ['CRITICAL','HIGH'].includes(n.risk_level)).length,
+  };
 
   return (
     <div className="absolute top-3 right-3 z-20 flex gap-2">
       {[
-        { label: 'Nodes',    value: nodes.length,  color: '#6366f1' },
-        { label: 'Edges',    value: edges.length,  color: '#38bdf8' },
-        { label: 'Campaigns',value: campaigns,     color: '#a855f7' },
-        { label: 'High Risk',value: highRisk,      color: '#ef4444' },
+        { label: 'Nodes',    value: nodes.length, color: '#6366f1' },
+        { label: 'Edges',    value: edges.length, color: '#38bdf8' },
+        { label: 'Campaigns',value: byType.Campaigns, color: '#a855f7' },
+        { label: 'High Risk',value: byType['High Risk'], color: '#ef4444' },
       ].map(({ label, value, color }) => (
         <div key={label} className="glass rounded-xl px-3 py-1.5 text-center" style={{ border: `1px solid ${color}33` }}>
           <p className="text-base font-bold font-mono leading-tight" style={{ color }}>{value}</p>
@@ -215,17 +312,63 @@ function StatsOverlay({ graphData }) {
 
 // ── Legend ────────────────────────────────────────────────────────────────
 function Legend() {
+  const [expanded, setExpanded] = useState(true);
+
+  // Node type entries
+  const nodeEntries = Object.entries(NODE_COLORS).filter(([t]) =>
+    ['APK','Campaign','Certificate','Domain','IP','Brand','Developer'].includes(t)
+  );
+
+  // Edge type entries (key examples)
+  const edgeEntries = [
+    { label: 'Member Of Campaign', color: '#6366f1' },
+    { label: 'Signed By Cert',     color: '#38bdf8' },
+    { label: 'Calls C2 Domain',    color: '#10b981' },
+    { label: 'Resolves To IP',     color: '#f59e0b' },
+    { label: 'Impersonates Brand', color: '#ef4444' },
+    { label: 'Developed By TA',    color: '#fb923c' },
+  ];
+
   return (
-    <div className="absolute bottom-3 left-3 z-20 glass rounded-2xl p-3" style={{ border: '1px solid var(--border)' }}>
-      <p className="text-[10px] uppercase tracking-wider font-semibold mb-2" style={{ color: 'var(--muted)' }}>Legend</p>
-      <div className="space-y-1.5">
-        {Object.entries(NODE_COLORS).map(([type, color]) => (
-          <div key={type} className="flex items-center gap-2">
-            <span className="w-2.5 h-2.5 rounded-full flex-shrink-0" style={{ background: color }} />
-            <span className="text-[10px]" style={{ color: 'var(--text)' }}>{type}</span>
+    <div className="absolute bottom-3 left-3 z-20 glass rounded-2xl overflow-hidden" style={{ border: '1px solid var(--border)', maxWidth: 200 }}>
+      <button
+        onClick={() => setExpanded(e => !e)}
+        className="w-full flex items-center justify-between px-3 py-2 text-[10px] uppercase tracking-wider font-semibold"
+        style={{ color: 'var(--muted)' }}
+      >
+        <span>Legend</span>
+        <span style={{ color: 'var(--primary)' }}>{expanded ? '▲' : '▼'}</span>
+      </button>
+
+      {expanded && (
+        <div className="px-3 pb-3 space-y-3">
+          {/* Nodes */}
+          <div>
+            <p className="text-[9px] uppercase tracking-widest mb-1.5 font-bold" style={{ color: 'var(--muted)' }}>Nodes</p>
+            <div className="space-y-1.5">
+              {nodeEntries.map(([type, color]) => (
+                <div key={type} className="flex items-center gap-2">
+                  <span className="w-3 h-3 rounded-full flex-shrink-0" style={{ background: color }} />
+                  <span className="text-[10px]" style={{ color: 'var(--text)' }}>{type}</span>
+                </div>
+              ))}
+            </div>
           </div>
-        ))}
-      </div>
+
+          {/* Edges */}
+          <div>
+            <p className="text-[9px] uppercase tracking-widest mb-1.5 font-bold" style={{ color: 'var(--muted)' }}>Relationships</p>
+            <div className="space-y-1.5">
+              {edgeEntries.map(({ label, color }) => (
+                <div key={label} className="flex items-center gap-2">
+                  <span className="h-0.5 w-5 flex-shrink-0 rounded" style={{ background: color }} />
+                  <span className="text-[10px]" style={{ color: 'var(--text)' }}>{label}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -233,9 +376,11 @@ function Legend() {
 // ── FraudGraph — main exported component ──────────────────────────────────
 export default function FraudGraph({ graphData: propData, loading }) {
   const graphData = propData || MOCK_GRAPH;
-  const [selectedNode, setSelectedNode] = useState(null);
+  const [selectedNode,    setSelectedNode]    = useState(null);
   const [highlightedNodes, setHighlightedNodes] = useState(new Set());
-  const [filters, setFilters] = useState({ types: [], risks: [] });
+  const [filters,          setFilters]          = useState({ types: [], risks: [] });
+  const [simulating,       setSimulating]       = useState(false);
+  const [simMsg,           setSimMsg]           = useState(null);
   const containerRef = useRef(null);
 
   const handleReset = useCallback(() => {
@@ -252,7 +397,6 @@ export default function FraudGraph({ graphData: propData, loading }) {
   }, [graphData]);
 
   const handleExport = useCallback(() => {
-    // Grab the Sigma canvas and download as PNG
     const canvas = containerRef.current?.querySelector('canvas');
     if (!canvas) return;
     const link = document.createElement('a');
@@ -261,11 +405,26 @@ export default function FraudGraph({ graphData: propData, loading }) {
     link.click();
   }, []);
 
+  const handleSimulate = useCallback(async () => {
+    setSimulating(true);
+    setSimMsg(null);
+    try {
+      await simulateCampaign();
+      setSimMsg('Campaign injecting into Neo4j — graph will update in ~30s');
+    } catch {
+      setSimMsg('Simulation failed — backend may be offline');
+    } finally {
+      setTimeout(() => setSimulating(false), 3000);
+      setTimeout(() => setSimMsg(null), 8000);
+    }
+  }, []);
+
   if (loading) {
     return (
       <div className="flex items-center justify-center h-full" style={{ background: 'var(--surface-2)' }}>
         <div className="flex flex-col items-center gap-3">
-          <div className="w-10 h-10 border-2 border-t-transparent rounded-full animate-spin" style={{ borderColor: 'var(--primary)', borderTopColor: 'transparent' }} />
+          <div className="w-10 h-10 border-2 border-t-transparent rounded-full animate-spin"
+            style={{ borderColor: 'var(--primary)', borderTopColor: 'transparent' }} />
           <p className="text-xs" style={{ color: 'var(--muted)' }}>Building fraud graph…</p>
         </div>
       </div>
@@ -286,13 +445,20 @@ export default function FraudGraph({ graphData: propData, loading }) {
       <SigmaContainer
         style={{ width: '100%', height: '100%', background: 'transparent' }}
         settings={{
-          renderLabels: false,           // show on hover only
-          labelThreshold: 6,
-          defaultEdgeColor: 'var(--border)',
-          defaultNodeColor: '#6366f1',
-          hideEdgesOnMove: true,
-          enableEdgeEvents: false,
-          zIndex: true,
+          renderLabels:       true,
+          labelThreshold:     5,        // show labels when node is ≥5px — zoomed-in friendly
+          renderEdgeLabels:   false,     // too noisy at overview
+          labelFont:          'Inter, system-ui, sans-serif',
+          labelSize:          11,
+          labelWeight:        '600',
+          labelColor:         { color: '#e2e8f0' },
+          defaultEdgeColor:   'var(--border)',
+          defaultNodeColor:   '#6366f1',
+          hideEdgesOnMove:    true,
+          enableEdgeEvents:   false,
+          zIndex:             true,
+          minCameraRatio:     0.05,
+          maxCameraRatio:     8,
         }}
       >
         <GraphLoader
@@ -303,16 +469,34 @@ export default function FraudGraph({ graphData: propData, loading }) {
         />
       </SigmaContainer>
 
+      {/* Search */}
+      <SearchBar
+        graphData={graphData}
+        onHighlight={setHighlightedNodes}
+        onClear={() => setHighlightedNodes(new Set())}
+      />
+
       {/* Overlays */}
       <Controls
         filters={filters}
         setFilters={setFilters}
         onReset={handleReset}
         onExport={handleExport}
-        graphData={graphData}
+        onSimulate={handleSimulate}
+        simulating={simulating}
       />
       <StatsOverlay graphData={graphData} />
       <Legend />
+
+      {/* Simulation feedback */}
+      {simMsg && (
+        <div
+          className="absolute bottom-3 right-3 z-20 glass rounded-xl px-4 py-2.5 text-xs max-w-xs"
+          style={{ border: '1px solid var(--primary)', color: 'var(--primary)' }}
+        >
+          {simMsg}
+        </div>
+      )}
 
       {/* Node detail panel */}
       <NodePanel

@@ -181,6 +181,7 @@ export default function Dashboard({ theme, switchTheme, themes }) {
       } else {
         setStats(MOCK_STATS);
         setRiskDist(MOCK_RISK_DIST);
+        setActivity(MOCK_ACTIVITY);   // ← was missing: chart received null and crashed
       }
 
       // Recent alerts — real data
@@ -201,15 +202,16 @@ export default function Dashboard({ theme, switchTheme, themes }) {
 
   useEffect(() => {
     load();
-    // Auto-refresh every 30 seconds
-    const timer = setInterval(() => load(), 30_000);
+    // Auto-refresh every 30 seconds — always as a background refresh (no skeleton flash)
+    const timer = setInterval(() => load(true), 30_000);
     return () => clearInterval(timer);
   }, [load]);
 
 
   const alertCount = stats?.alerts_today ?? 0;
+  // Stable text — only recomputes when lastUpdated changes, not on every render
   const lastUpdatedText = lastUpdated
-    ? `Updated ${Math.round((Date.now() - lastUpdated) / 1000)}s ago`
+    ? `Live data · ${lastUpdated.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
     : null;
 
   return (
@@ -300,7 +302,7 @@ export default function Dashboard({ theme, switchTheme, themes }) {
             <ResponsiveContainer width="100%" height={220}>
               <PieChart>
                 <Pie
-                  data={riskDist}
+                  data={riskDist || []}
                   cx="50%"
                   cy="50%"
                   innerRadius={55}
@@ -309,7 +311,7 @@ export default function Dashboard({ theme, switchTheme, themes }) {
                   dataKey="value"
                   strokeWidth={0}
                 >
-                  {riskDist?.map((entry, i) => (
+                  {(riskDist || []).map((entry, i) => (
                     <Cell
                       key={entry.name}
                       fill={DONUT_COLORS[i]}
@@ -342,7 +344,7 @@ export default function Dashboard({ theme, switchTheme, themes }) {
             </div>
           ) : (
             <ResponsiveContainer width="100%" height={220}>
-              <BarChart data={activity} barGap={4} barSize={18}>
+              <BarChart data={activity || []} barGap={4} barSize={18}>
                 <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--border)" />
                 <XAxis
                   dataKey="day"
