@@ -616,11 +616,13 @@ def _extract_certificates(apk) -> list[dict[str, Any]]:
             "serial_number": None,
         }
         try:
-            # Fingerprints
+            # Fingerprints — Androguard may return colon-separated ("aa:bb:cc")
+            # or space-separated ("aa bb cc") depending on version.  Strip both
+            # so we always store the compact 40-char / 64-char hex form.
             raw_sha1 = getattr(cert, "sha1_fingerprint", None)
-            entry["sha1"] = raw_sha1.replace(":", "").lower() if raw_sha1 else None
+            entry["sha1"] = _normalise_hex_fingerprint(raw_sha1, 40) if raw_sha1 else None
             raw_sha256 = getattr(cert, "sha256_fingerprint", None)
-            entry["sha256"] = raw_sha256.replace(":", "").lower() if raw_sha256 else None
+            entry["sha256"] = _normalise_hex_fingerprint(raw_sha256, 64) if raw_sha256 else None
 
             # Subject / Issuer — Androguard 3.x exposes these as asn1crypto objects
             subj = cert.subject
@@ -681,7 +683,8 @@ def _extract_package_metadata(apk) -> dict[str, Any]:
     meta["permissions"] = list(_safe_call(apk.get_permissions) or [])
 
     # Coarse file hashes (androguard attaches these to the APK object)
-    meta["sha1"] = _safe_call(apk.get_sha1)
+    _raw_sha1 = _safe_call(apk.get_sha1)
+    meta["sha1"] = _normalise_hex_fingerprint(_raw_sha1, 40) if _raw_sha1 else None
     meta["md5"] = _safe_call(apk.get_md5)
 
     return meta
@@ -968,6 +971,24 @@ def _try_decode_base64(s: str) -> str | None:
     except Exception:
         pass
     return None
+
+
+def _normalise_hex_fingerprint(raw: str | None, expected_len: int) -> str | None:
+    """
+    Normalise a hex fingerprint returned by Androguard.
+
+    Androguard versions differ in output format:
+      - 3.x colon-separated: "49:b8:1c:5b:..."   (SHA1 = 59 chars)
+      - 4.x space-separated: "49 b8 1c 5b ..."   (SHA1 = 59 chars)
+      - compact:              "49b81c5b..."        (SHA1 = 40 chars)
+
+    Strips all non-hex chars, lowercases, then truncates to ``expected_len``
+    so it always fits the DB column (VARCHAR(40) for SHA1, VARCHAR(64) for SHA256).
+    """
+    if not raw:
+        return None
+    compact = "".join(c for c in raw.lower() if c in "0123456789abcdef")
+    return compact[:expected_len] if compact else None
 
 
 def _safe_call(fn) -> Any:

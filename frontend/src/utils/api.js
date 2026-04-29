@@ -94,4 +94,11 @@ export const downloadAPKIOCs = (sha256, fmt = 'csv') => {
   document.body.removeChild(link);
 };
 
+/**
+ * Trigger a real-time campaign simulation that streams nodes into Neo4j.
+ */
+export const simulateCampaign = () => {
+  return api.post('/api/graph/simulate-campaign');
+};
+
 export default api;

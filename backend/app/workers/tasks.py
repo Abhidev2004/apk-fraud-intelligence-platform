@@ -134,6 +134,10 @@ def analyze_apk_task(self: Task, apk_id: str, minio_path: str) -> dict[str, Any]
             .values(analysis_status="analyzing")
         )
         db.commit()
+        
+        row = db.execute(select(APKSample.sha256).where(APKSample.id == uuid.UUID(apk_id))).fetchone()
+        real_sha256 = row[0] if row else apk_id
+        
         self.update_state(state=states.STARTED, meta={"pct": 5, "stage": "starting"})
 
         # ── 10% Download from MinIO ──────────────────────────────────────────
@@ -212,7 +216,7 @@ def analyze_apk_task(self: Task, apk_id: str, minio_path: str) -> dict[str, Any]
         # ── 95% Neo4j nodes / edges ──────────────────────────────────────────
         _set_progress(apk_id, 95, "neo4j")
         self.update_state(state="PROGRESS", meta={"pct": 95, "stage": "neo4j"})
-        _write_neo4j_nodes(apk_id, andro_result, mobsf_result)
+        _write_neo4j_nodes(real_sha256, andro_result, mobsf_result, list(domains_seen))
 
         # ── 98% Risk score (RiskScoringEngine) ──────────────────────────────
         _set_progress(apk_id, 98, "risk_scoring")
@@ -450,9 +454,19 @@ def _run_deep_analysis(tmp_path: str, apk_id: str) -> dict[str, Any]:
 
     # ── Normalise leaked URLs for enrichment pipeline ──────────────────────
     leaked_urls: list[dict[str, Any]] = []
+    
+    # 1. URLs from APKLeaks
     for url in apkleaks_out.get("urls", []):
         domain = url.split("/")[2] if "://" in url else ""
         leaked_urls.append({"url": url, "domain": domain, "url_type": "unknown"})
+        
+    # 2. URLs from Androguard (string extraction)
+    andro_urls = full.get("androguard", {}).get("code_features", {}).get("urls", [])
+    for url in andro_urls:
+        # Avoid duplicating URLs already found by APKLeaks
+        if not any(u["url"] == url for u in leaked_urls):
+            domain = url.split("/")[2] if "://" in url else ""
+            leaked_urls.append({"url": url, "domain": domain, "url_type": "unknown"})
 
     logger.info(
         "[deep_analysis] %s: pkg=%s certs=%d urls=%d apkid_suspicious=%s",
@@ -686,8 +700,8 @@ def _calculate_risk(
     return round(score, 2), level, factors
 
 
-def _write_neo4j_nodes(apk_id: str, andro: dict, mobsf: dict) -> None:
-    """Write APK + Certificate nodes and SIGNED_BY edge to Neo4j (sync wrapper)."""
+def _write_neo4j_nodes(sha256: str, andro: dict, mobsf: dict, domains: list[str]) -> None:
+    """Write APK + Certificate nodes and SIGNED_BY/CALLS edges to Neo4j (sync wrapper)."""
     import asyncio  # noqa: PLC0415
     from app.core.neo4j_driver import init_neo4j, get_session, close_neo4j  # noqa: PLC0415
     from app.services import graph_service  # noqa: PLC0415
@@ -696,7 +710,7 @@ def _write_neo4j_nodes(apk_id: str, andro: dict, mobsf: dict) -> None:
         await init_neo4j()
         async with get_session() as session:
             await graph_service.create_or_update_apk_node(session, {
-                "sha256": apk_id,   # will be replaced by real sha256 caller-side
+                "sha256": sha256,
                 "package_name": andro.get("package_name"),
                 "app_name":     andro.get("app_name"),
             })
@@ -707,7 +721,14 @@ def _write_neo4j_nodes(apk_id: str, andro: dict, mobsf: dict) -> None:
                     "is_self_signed": andro.get("cert_self_signed"),
                 })
                 await graph_service.link_apk_to_certificate(
-                    session, apk_id, andro["cert_sha1"]
+                    session, sha256, andro["cert_sha1"]
+                )
+            for domain in domains:
+                await graph_service.create_or_update_domain_node(session, {
+                    "fqdn": domain,
+                })
+                await graph_service.link_apk_to_domain(
+                    session, sha256, domain, call_type="unknown"
                 )
         await close_neo4j()
 

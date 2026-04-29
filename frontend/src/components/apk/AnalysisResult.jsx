@@ -12,7 +12,7 @@ export function ExplanationCard({ sha256, getExplain }) {
   const fetch = async (aud) => {
     setLoading(true);
     try { setText(await getExplain(sha256, aud)); }
-    catch { setText('AI explanation unavailable. Ensure ANTHROPIC_API_KEY is set.'); }
+    catch { setText('AI explanation unavailable. Ensure GEMINI_API_KEY is set.'); }
     finally { setLoading(false); }
   };
 

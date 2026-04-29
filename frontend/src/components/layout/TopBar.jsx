@@ -1,7 +1,8 @@
 import { useRouter } from 'next/router';
 import Link from 'next/link';
-import { Bell, Search, ChevronDown, Check } from 'lucide-react';
+import { Bell, Search, ChevronDown, Check, Play } from 'lucide-react';
 import { useState, useRef, useEffect } from 'react';
+import { simulateCampaign } from '@/utils/api';
 
 const PAGE_TITLES = {
   '/':              'Dashboard',
@@ -28,6 +29,7 @@ export default function TopBar({ alertCount = 0, theme, switchTheme }) {
   const { pathname } = useRouter();
   const title = PAGE_TITLES[pathname] ?? 'Suraksha';
   const [showPicker, setShowPicker] = useState(false);
+  const [isSimulating, setIsSimulating] = useState(false);
   const pickerRef = useRef(null);
 
   const currentTheme = THEMES.find(t => t.id === theme) ?? THEMES[0];
@@ -77,6 +79,33 @@ export default function TopBar({ alertCount = 0, theme, switchTheme }) {
             ⌘K
           </kbd>
         </div>
+
+        {/* Simulate Campaign Button */}
+        <button
+          onClick={async () => {
+            if (isSimulating) return;
+            setIsSimulating(true);
+            try {
+              await simulateCampaign();
+            } catch(e) {
+              console.error(e);
+            } finally {
+              // 15 iterations * 1.5s = 22.5s simulation time
+              setTimeout(() => setIsSimulating(false), 23000); 
+            }
+          }}
+          className="flex items-center gap-1.5 h-8 px-3 rounded-lg text-[12px] font-bold transition-all shadow-md"
+          style={{
+            background: isSimulating ? 'var(--surface-2)' : 'var(--primary)',
+            color: isSimulating ? 'var(--muted)' : '#ffffff',
+            cursor: isSimulating ? 'wait' : 'pointer',
+            border: isSimulating ? '1px solid var(--border)' : 'none',
+          }}
+          title="Run Real-Time Simulation"
+        >
+          <Play size={12} fill="currentColor" />
+          <span className="hidden sm:inline tracking-wide">{isSimulating ? 'SIMULATING...' : 'SIMULATE CAMPAIGN'}</span>
+        </button>
 
         {/* Theme picker */}
         <div className="relative" ref={pickerRef}>

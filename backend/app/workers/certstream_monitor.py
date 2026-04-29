@@ -168,6 +168,26 @@ def main() -> None:
     ws_url = getattr(settings, "CERTSTREAM_WS_URL", "wss://certstream.calidog.io/")
     logger.info("Connecting to CertStream at %s …", ws_url)
 
+    from certstream.core import CertStreamClient
+
+    def patched_on_open(self, *args):
+        import logging
+        logging.getLogger('certstream').info("Connection established to CertStream! Listening for events...")
+        if self.on_open_handler:
+            self.on_open_handler()
+
+    def patched_on_error(self, *args):
+        import logging
+        ex = args[-1] if args else None
+        if type(ex) == KeyboardInterrupt:
+            raise
+        if self.on_error_handler:
+            self.on_error_handler(ex)
+        logging.getLogger('certstream').error("Error connecting to CertStream - {} - Sleeping for a few seconds and trying again...".format(ex))
+
+    CertStreamClient._on_open = patched_on_open
+    CertStreamClient._on_error = patched_on_error
+
     while True:
         try:
             certstream.listen_for_events(

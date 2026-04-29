@@ -191,13 +191,13 @@ class IOCExporter:
             if not apk_obj:
                 raise ValueError(f"APK {sha256} not found.")
 
-        label = apk_obj.campaign.label if apk_obj.campaign else ""
+        label = apk_obj.campaign.label if getattr(apk_obj, 'campaign', None) else ""
         iocs  = await self._get_apk_iocs(apk_obj, campaign_label=label)
 
         if fmt == "csv":
             return self._to_csv(iocs, label or sha256[:12])
         elif fmt == "json":
-            return self._to_json(iocs, sha256[:12], None)
+            return self._to_json(iocs, sha256[:12], None, apk_obj=apk_obj)
         elif fmt == "txt":
             return self._to_txt(iocs)
         else:
@@ -219,13 +219,32 @@ class IOCExporter:
         writer.writerows(iocs)
         return buf.getvalue().encode("utf-8")
 
-    def _to_json(self, iocs: list[dict], label: str, campaign: Campaign | None) -> bytes:
+    def _to_json(self, iocs: list[dict], label: str, campaign: Campaign | None, apk_obj: APKSample | None = None) -> bytes:
         payload: dict[str, Any] = {
-            "tlp": "AMBER",
-            "generated_at": _now_iso(),
-            "campaign": label,
-            "total_iocs": len(iocs),
+            "schema_version": "1.1",
+            "platform":       "APK Fraud Intelligence Platform",
+            "tlp":            "AMBER",
+            "generated_at":   _now_iso(),
+            "campaign":       label,
+            "total_iocs":     len(iocs),
         }
+
+        # APK-level metadata envelope
+        if apk_obj is not None:
+            payload["apk_metadata"] = {
+                "sha256":           getattr(apk_obj, "sha256", None),
+                "sha1":             getattr(apk_obj, "sha1", None),
+                "md5":              getattr(apk_obj, "md5", None),
+                "app_name":         getattr(apk_obj, "app_name", None),
+                "package_name":     getattr(apk_obj, "package_name", None),
+                "version_name":     getattr(apk_obj, "version_name", None),
+                "risk_score":       getattr(apk_obj, "risk_score", None),
+                "risk_level":       getattr(apk_obj, "risk_level", None),
+                "analysis_status":  getattr(apk_obj, "analysis_status", None),
+                "first_seen":       apk_obj.created_at.isoformat() if getattr(apk_obj, "created_at", None) else None,
+                "last_updated":     apk_obj.updated_at.isoformat() if getattr(apk_obj, "updated_at", None) else None,
+            }
+
         if campaign:
             payload["campaign_meta"] = {
                 "status":          campaign.status,
@@ -235,7 +254,7 @@ class IOCExporter:
                 "summary":         campaign.summary,
             }
 
-        # Group by type for easier SIEM ingestion
+        # Group by IOC type for SIEM ingestibility
         grouped: dict[str, list[str]] = {}
         for ioc in iocs:
             grouped.setdefault(ioc["ioc_type"], []).append(ioc["value"])
@@ -243,6 +262,7 @@ class IOCExporter:
         payload["iocs"]          = iocs
 
         return json.dumps(payload, indent=2, default=str).encode("utf-8")
+
 
     def _to_txt(self, iocs: list[dict]) -> bytes:
         lines = [f"# {TLP_HEADER}", f"# Generated: {_now_iso()}", ""]

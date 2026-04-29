@@ -49,7 +49,7 @@ logger = logging.getLogger(__name__)
 # Constants
 # ---------------------------------------------------------------------------
 
-_MODEL        = "gemini-2.0-flash"
+_MODEL        = "gemini-2.0-flash-lite"
 _MAX_TOKENS   = 400
 _TEMPERATURE  = 0.2
 _CACHE_TTL    = 86_400   # 24 hours in seconds

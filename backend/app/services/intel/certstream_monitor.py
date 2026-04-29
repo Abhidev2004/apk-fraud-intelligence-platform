@@ -317,6 +317,26 @@ class CertstreamMonitor:
                 logger.info("[certstream] Connecting to %s …", ws_url)
 
                 import certstream  # noqa: PLC0415
+                from certstream.core import CertStreamClient
+                
+                def patched_on_open(self, *args):
+                    import logging
+                    logging.getLogger('certstream').info("Connection established to CertStream! Listening for events...")
+                    if self.on_open_handler:
+                        self.on_open_handler()
+                
+                def patched_on_error(self, *args):
+                    import logging
+                    ex = args[-1] if args else None
+                    if type(ex) == KeyboardInterrupt:
+                        raise
+                    if self.on_error_handler:
+                        self.on_error_handler(ex)
+                    logging.getLogger('certstream').error("Error connecting to CertStream - {} - Sleeping for a few seconds and trying again...".format(ex))
+
+                CertStreamClient._on_open = patched_on_open
+                CertStreamClient._on_error = patched_on_error
+
                 certstream.listen_for_events(
                     self._callback,
                     url=ws_url,

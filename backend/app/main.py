@@ -119,15 +119,12 @@ async def _check_neo4j() -> ServiceStatus:
 
 
 async def _check_mobsf() -> ServiceStatus:
-    """GET MobSF /api/v1/ping — expects 200."""
+    """GET MobSF root — any non-5xx response means the service is alive."""
     t0 = time.perf_counter()
     try:
-        async with httpx.AsyncClient(timeout=5) as client:
-            resp = await client.get(
-                f"{settings.MOBSF_URL}/api/v1/ping",
-                headers={"Authorization": settings.MOBSF_API_KEY},
-            )
-        ok = resp.status_code == 200
+        async with httpx.AsyncClient(timeout=5, follow_redirects=False) as client:
+            resp = await client.get(f"{settings.MOBSF_URL}/")
+        ok = resp.status_code < 500
         return ServiceStatus(
             ok=ok,
             latency_ms=round((time.perf_counter() - t0) * 1000, 1),

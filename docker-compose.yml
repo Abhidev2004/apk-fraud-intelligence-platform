@@ -297,6 +297,30 @@ services:
       --schedule /tmp/celerybeat-schedule
 
   # ===========================================================================
+  # TELEGRAM HONEYPOT BOT
+  # Role: monitors Telegram chats for APK files, auto-ingests them into the
+  #       platform, and replies with the analysis report.
+  # Setup:
+  #   1. Create a bot via @BotFather → /newbot
+  #   2. Set TELEGRAM_BOT_TOKEN in .env
+  #   3. Add TELEGRAM_ALLOWED_CHAT_IDS (optional — blank = accept from anyone)
+  #   4. Start: docker compose up -d telegram_bot
+  # ===========================================================================
+  telegram_bot:
+    <<: *backend-common
+    container_name: apkfraud_telegram_bot
+    depends_on:
+      - backend
+    command: python -m app.telegram_bot.bot
+    restart: unless-stopped
+    environment:
+      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN}
+      - TELEGRAM_ALLOWED_CHAT_IDS=${TELEGRAM_ALLOWED_CHAT_IDS}
+      - PLATFORM_INTERNAL_URL=http://backend:8001
+      - BOT_POLL_INTERVAL_S=10
+      - BOT_POLL_TIMEOUT_S=300
+
+  # ===========================================================================
   # FRONTEND — React dashboard
   # Role: single-page application for analysts. Displays APK verdicts, graph
   #       visualisations (vis.js / Sigma), cluster timelines, and alert feeds.

@@ -22,6 +22,8 @@ function GraphLoader({ graphData, filters, onNodeClick, highlightedNodes }) {
 
     const g = new Graph({ multi: false, type: 'undirected' });
 
+    const existingG = sigma.getGraph();
+
     graphData.nodes.forEach(n => {
       const riskFilter = !filters.risks.length || filters.risks.includes(n.risk_level) || !n.risk_level;
       const typeFilter = !filters.types.length || filters.types.includes(n.type);
@@ -29,12 +31,15 @@ function GraphLoader({ graphData, filters, onNodeClick, highlightedNodes }) {
 
       const isHighlighted = highlightedNodes.size === 0 || highlightedNodes.has(n.id);
       try {
+        const existingX = existingG.hasNode(n.id) ? existingG.getNodeAttribute(n.id, 'x') : null;
+        const existingY = existingG.hasNode(n.id) ? existingG.getNodeAttribute(n.id, 'y') : null;
+        
         g.addNode(n.id, {
           label:         n.label,
           size:          nodeSize(n.type, n.risk_score),
           color:         isHighlighted ? nodeColor(n.type) : `${nodeColor(n.type)}55`,
-          x:             Math.random() * 100 - 50,
-          y:             Math.random() * 100 - 50,
+          x:             existingX !== null ? existingX : Math.random() * 100 - 50,
+          y:             existingY !== null ? existingY : Math.random() * 100 - 50,
           _type:         n.type,
           _riskScore:    n.risk_score,
           _riskLevel:    n.risk_level,
@@ -61,8 +66,7 @@ function GraphLoader({ graphData, filters, onNodeClick, highlightedNodes }) {
       } catch {}
     });
 
-    // Layout: circular seed → ForceAtlas2
-    circular.assign(g, { scale: 150 });
+    // Layout: Only run ForceAtlas2
     forceAtlas2.assign(g, { iterations: 120, settings: forceAtlas2.inferSettings(g) });
 
     loadGraph(g);

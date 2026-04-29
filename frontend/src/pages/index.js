@@ -1,4 +1,4 @@
-﻿import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useRef } from 'react';
 import {
   PieChart, Pie, Cell, Tooltip, ResponsiveContainer, Legend,
   BarChart, Bar, XAxis, YAxis, CartesianGrid,
@@ -6,7 +6,7 @@ import {
 import {
   ShieldAlert, TrendingUp, Layers, Bell,
   AlertTriangle, ChevronRight, Clock, ExternalLink,
-  RefreshCw,
+  RefreshCw, Database,
 } from 'lucide-react';
 import Link from 'next/link';
 import clsx from 'clsx';
@@ -40,6 +40,37 @@ const MOCK_ACTIVITY = [
   { day: 'Sat', apks: 24, alerts: 4 },
   { day: 'Sun', apks: 38, alerts: 7 },
 ];
+
+/**
+ * Build a last-7-days activity array from real APK/alert item lists.
+ * Groups by day-of-week, counts items per day.
+ */
+function buildWeeklyActivity(apks = [], alerts = []) {
+  const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const today = new Date();
+  const buckets = [];
+  for (let d = 6; d >= 0; d--) {
+    const date = new Date(today);
+    date.setDate(today.getDate() - d);
+    buckets.push({
+      day: DAY_NAMES[date.getDay()],
+      dateStr: date.toDateString(),
+      apks: 0,
+      alerts: 0,
+    });
+  }
+  for (const apk of apks) {
+    const ds = new Date(apk.created_at || apk.first_seen || '').toDateString();
+    const bucket = buckets.find(b => b.dateStr === ds);
+    if (bucket) bucket.apks++;
+  }
+  for (const alert of alerts) {
+    const ds = new Date(alert.created_at || '').toDateString();
+    const bucket = buckets.find(b => b.dateStr === ds);
+    if (bucket) bucket.alerts++;
+  }
+  return buckets.map(({ day, apks, alerts }) => ({ day, apks, alerts }));
+}
 
 const MOCK_ALERTS = [
   { id: '1', title: 'CRITICAL: SBI fake impersonator detected', severity: 'CRITICAL', created_at: new Date(Date.now() - 120000).toISOString(), alert_type: 'high_risk_apk' },
@@ -105,28 +136,28 @@ export default function Dashboard({ theme, switchTheme, themes }) {
   const [loading, setLoading] = useState(true);
   const [error, setError]     = useState(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [lastUpdated, setLastUpdated] = useState(null);
+  const intervalRef = useRef(null);
 
   const load = useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true);
     else setLoading(true);
 
     try {
-      // Try the API; fall back to mocks if unavailable
       const [apksRes, alertsRes, campaignsRes] = await Promise.allSettled([
-        listAPKs({ page: 1, page_size: 100 }),
-        listAlerts({ page: 1, page_size: 10 }),
+        listAPKs({ page: 1, page_size: 500 }),
+        listAlerts({ page: 1, page_size: 200 }),
         listCampaigns({ page: 1, page_size: 50 }),
       ]);
 
-      // Stats
+      const apks   = apksRes.status   === 'fulfilled' ? (apksRes.value.data?.data?.items   || []) : [];
+      const alertItems = alertsRes.status === 'fulfilled' ? (alertsRes.value.data?.data?.items || []) : [];
+
       if (apksRes.status === 'fulfilled') {
-        const apks = apksRes.value.data?.data?.items || [];
         const today = new Date().toDateString();
-        const alertsToday = alertsRes.status === 'fulfilled'
-          ? (alertsRes.value.data?.data?.items || []).filter(
-              a => new Date(a.created_at).toDateString() === today
-            ).length
-          : MOCK_STATS.alerts_today;
+        const alertsToday = alertItems.filter(
+          a => new Date(a.created_at).toDateString() === today
+        ).length;
 
         setStats({
           total_apks:   apksRes.value.data?.data?.pagination?.total || apks.length,
@@ -137,27 +168,27 @@ export default function Dashboard({ theme, switchTheme, themes }) {
           alerts_today: alertsToday,
         });
 
-        // Risk distribution
+        // Risk distribution from real data
         const dist = { CRITICAL: 0, HIGH: 0, MEDIUM: 0, LOW: 0 };
         apks.forEach(a => { if (dist[a.risk_level] !== undefined) dist[a.risk_level]++; });
         setRiskDist(Object.entries(dist).map(([name, value]) => ({ name, value })));
+
+        // Build real weekly activity chart from timestamps
+        const weeklyActivity = buildWeeklyActivity(apks, alertItems);
+        // Only use real data if there's at least some activity; otherwise show mock
+        const hasRealActivity = weeklyActivity.some(d => d.apks > 0 || d.alerts > 0);
+        setActivity(hasRealActivity ? weeklyActivity : MOCK_ACTIVITY);
       } else {
         setStats(MOCK_STATS);
         setRiskDist(MOCK_RISK_DIST);
       }
 
-      // Alerts
-      if (alertsRes.status === 'fulfilled') {
-        setAlerts(alertsRes.value.data?.data?.items?.slice(0, 10) || MOCK_ALERTS);
-      } else {
-        setAlerts(MOCK_ALERTS);
-      }
-
-      // Activity (mock â€” real data would come from a dedicated endpoint)
-      setActivity(MOCK_ACTIVITY);
+      // Recent alerts — real data
+      setAlerts(alertItems.length > 0 ? alertItems.slice(0, 10) : MOCK_ALERTS);
+      setLastUpdated(new Date());
       setError(null);
     } catch (err) {
-      setError('Could not reach API â€” showing demo data.');
+      setError('Could not reach API — showing demo data.');
       setStats(MOCK_STATS);
       setRiskDist(MOCK_RISK_DIST);
       setActivity(MOCK_ACTIVITY);
@@ -168,9 +199,18 @@ export default function Dashboard({ theme, switchTheme, themes }) {
     }
   }, []);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    load();
+    // Auto-refresh every 30 seconds
+    const timer = setInterval(() => load(), 30_000);
+    return () => clearInterval(timer);
+  }, [load]);
+
 
   const alertCount = stats?.alerts_today ?? 0;
+  const lastUpdatedText = lastUpdated
+    ? `Updated ${Math.round((Date.now() - lastUpdated) / 1000)}s ago`
+    : null;
 
   return (
     <Layout alertCount={alertCount} theme={theme} switchTheme={switchTheme} themes={themes}>
@@ -182,15 +222,22 @@ export default function Dashboard({ theme, switchTheme, themes }) {
             Real-time APK fraud intelligence
           </p>
         </div>
-        <button
-          onClick={() => load(true)}
-          disabled={refreshing}
-          className="flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors hover:border-[var(--primary)] hover:text-[var(--primary)]"
-          style={{ borderColor: 'var(--border)', color: 'var(--muted)' }}
-        >
-          <RefreshCw size={13} className={clsx(refreshing && 'animate-spin')} />
-          Refresh
-        </button>
+        <div className="flex items-center gap-3">
+          {lastUpdatedText && !loading && (
+            <span className="flex items-center gap-1 text-xs" style={{ color: 'var(--muted)' }}>
+              <Database size={11} />{lastUpdatedText}
+            </span>
+          )}
+          <button
+            onClick={() => load(true)}
+            disabled={refreshing}
+            className="flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors hover:border-[var(--primary)] hover:text-[var(--primary)]"
+            style={{ borderColor: 'var(--border)', color: 'var(--muted)' }}
+          >
+            <RefreshCw size={13} className={refreshing ? 'animate-spin' : ''} />
+            Refresh
+          </button>
+        </div>
       </div>
 
       {error && (
