@@ -36,11 +36,7 @@ frontend/dist/
 # keep docker-compose.yml but ignore override files with local secrets
 docker-compose.override.yml
 
-# --- Data & uploads (large binary blobs) ---
-data/
-sample_apks/*.apk
-*.apk
-*.aab
+
 
 # --- IDE ---
 .vscode/
